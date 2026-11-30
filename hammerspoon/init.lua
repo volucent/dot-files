@@ -26,7 +26,7 @@ local apps = {
   F = "com.apple.finder",                 -- Finder
   G = "com.anysphere.sand",               -- Grok Bot
   L = "com.linear",                       -- Linear
-  M = "com.spotify.client",               -- Music: Spotify
+  P = "com.spotify.client",               -- Player: Spotify
   S = "com.tinyspeck.slackmacgap",        -- Slack
   T = TERMINAL,                           -- Terminal
   Z = "dev.zed.Zed",                      -- Zed
@@ -45,6 +45,31 @@ for key, target in pairs(apps) do
   end)
 end
 
+-- COC+M cycles messaging apps: Signal → Telegram → hide both → Signal → ...
+-- Each step shows one app and hides the others in the list. The step comes from
+-- which app is in front, so switching away restarts the cycle at the first app.
+local MESSAGING = {
+  "org.whispersystems.signal-desktop",    -- Signal
+  "ru.keepcoder.Telegram",                -- Telegram
+}
+
+local function cycle(group)
+  local front = hs.application.frontmostApplication()
+  local frontID = front and front:bundleID()
+  local nextIndex = 1
+  for i, id in ipairs(group) do
+    if id == frontID then nextIndex = i + 1 end
+  end
+  for i, id in ipairs(group) do
+    local app = i ~= nextIndex and hs.application.get(id)
+    if app then app:hide() end
+  end
+  -- Past the last app there is nothing to show: everything stays hidden.
+  if group[nextIndex] then hs.application.launchOrFocusByBundleID(group[nextIndex]) end
+end
+
+hs.hotkey.bind(COC, "M", function() cycle(MESSAGING) end)
+
 -- Key usage counter (counts only). COC+K shows the top keys and shortcuts.
 keycount = require("keycount")
 hs.hotkey.bind(COC, "K", function()
@@ -58,4 +83,10 @@ hs.hotkey.bind(COC, "R", hs.reload)
 -- Lets `hs -c '...'` in a terminal talk to Hammerspoon.
 require("hs.ipc")
 
-hs.alert.show("Hammerspoon loaded")
+-- Hiding apps and the key counter both need Accessibility; without it hide() silently does nothing.
+if hs.accessibilityState() then
+  hs.alert.show("Hammerspoon loaded")
+else
+  hs.alert.show("Hammerspoon: allow it in System Settings → Privacy & Security → Accessibility,\n"
+    .. "then reload (COC+R). Until then apps can't be hidden and keys aren't counted.", 8)
+end

@@ -18,7 +18,8 @@ App hotkeys and a key-usage counter. `install-mac.sh` links `init.lua` and `keyc
 | COC+F | Finder |
 | COC+G | Grok Bot |
 | COC+L | Linear |
-| COC+M | Spotify |
+| COC+M | Messaging cycle: Signal → Telegram → hide both → repeat |
+| COC+P | Spotify |
 | COC+S | Slack |
 | COC+T | Terminal (Ghostty, set in `init.lua`) |
 | COC+Z | Zed |
@@ -26,6 +27,10 @@ App hotkeys and a key-usage counter. `install-mac.sh` links `init.lua` and `keyc
 | COC+R | Reload config |
 
 Pressing an app's hotkey while that app is in front hides it.
+
+COC+M steps through `MESSAGING` in `init.lua`. Each step shows one app and hides the rest of the list. The step after
+the last app hides them all. The current step comes from the app in front, so switching away restarts at Signal. Add
+WhatsApp or others by adding their bundle IDs to the list.
 
 ## Key counter
 
