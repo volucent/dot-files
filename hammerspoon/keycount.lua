@@ -9,6 +9,9 @@ local props = hs.eventtap.event.properties
 
 local data = hs.json.read(FILE) or {}
 data.since = data.since or os.date("%Y-%m-%d %H:%M")
+-- hs.json writes an empty table as [] and reads every [] back as ONE shared table,
+-- so saved-empty keys and combos would load as the same table and merge for good.
+if rawequal(data.keys, data.combos) then data.keys, data.combos = nil, nil end
 data.keys = data.keys or {}     -- physical key → presses (Shift ignored)
 data.combos = data.combos or {} -- ⌃⌥⌘ shortcuts, e.g. "⌘+tab", "⌃⇧+k"
 data.total = data.total or 0
@@ -17,9 +20,24 @@ local MOD_ORDER = { { "ctrl", "⌃" }, { "alt", "⌥" }, { "shift", "⇧" }, { "
 
 local function save() hs.json.write(data, FILE, true, true) end
 
+-- Physical key names for the U.S. ANSI layout. hs.keycodes.map follows the active
+-- input source, so with Russian active the same key would get a Cyrillic name and
+-- its count would split in two. Keys missing here (arrows, F-keys, return, …) have
+-- layout-independent names in hs.keycodes.map.
+local US = {
+  [0] = "a", "s", "d", "f", "h", "g", "z", "x", "c", "v", nil, "b", "q", "w", "e", "r",
+  "y", "t", "1", "2", "3", "4", "6", "5", "=", "9", "7", "-", "8", "0", "]", "o",
+  "u", "[", "i", "p", nil, "l", "j", "'", "k", ";", "\\", ",", "/", "n", "m", ".",
+  [50] = "`",
+}
+
+local function keyName(code)
+  return US[code] or hs.keycodes.map[code] or ("code " .. code)
+end
+
 local function onKeyDown(event)
   if event:getProperty(props.keyboardEventAutorepeat) ~= 0 then return false end
-  local key = hs.keycodes.map[event:getKeyCode()] or ("code " .. event:getKeyCode())
+  local key = keyName(event:getKeyCode())
   data.keys[key] = (data.keys[key] or 0) + 1
   data.total = data.total + 1
   local flags = event:getFlags()
@@ -53,7 +71,12 @@ end
 
 -- Kept on M so Lua doesn't garbage-collect the tap or timer.
 M.tap = hs.eventtap.new({ hs.eventtap.event.types.keyDown }, onKeyDown):start()
-M.timer = hs.timer.doEvery(300, save)
+-- Every 5 minutes: restart the tap if macOS switched it off (slow callback or
+-- system load can do that), then save.
+M.timer = hs.timer.doEvery(300, function()
+  if not M.tap:isEnabled() then M.tap:start() end
+  save()
+end)
 M.save = save
 
 return M

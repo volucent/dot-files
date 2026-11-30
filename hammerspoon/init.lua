@@ -61,7 +61,7 @@ local function cycle(group)
     if id == frontID then nextIndex = i + 1 end
   end
   for i, id in ipairs(group) do
-    local app = i ~= nextIndex and hs.application.get(id)
+    local app = i ~= nextIndex and hs.application.applicationsForBundleID(id)[1]
     if app then app:hide() end
   end
   -- Past the last app there is nothing to show: everything stays hidden.
