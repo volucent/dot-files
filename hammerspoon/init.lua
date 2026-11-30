@@ -45,12 +45,12 @@ for key, target in pairs(apps) do
   end)
 end
 
--- COC+M cycles messaging apps: Signal → Telegram → hide both → Signal → ...
+-- COC+M cycles messaging apps: Telegram → Signal → hide both → Telegram → ...
 -- Each step shows one app and hides the others in the list. The step comes from
 -- which app is in front, so switching away restarts the cycle at the first app.
 local MESSAGING = {
-  "org.whispersystems.signal-desktop",    -- Signal
   "ru.keepcoder.Telegram",                -- Telegram
+  "org.whispersystems.signal-desktop",    -- Signal
 }
 
 local function cycle(group)
