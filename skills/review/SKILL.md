@@ -25,8 +25,9 @@ Find problems. Don't fix them.
 - **Should fix** — real issues, won't take down prod but shouldn't merge.
 - **Nit** — style/clarity, optional.
 
-For each finding: `file:line`, what's wrong, why it matters. One sentence
-each. No paragraphs.
+For each finding: `file:line`, what's wrong, why it matters, and the failure
+scenario — concrete inputs or state → the wrong outcome. One sentence each.
+No paragraphs. If you can't write a failure scenario, it's a Nit at most.
 
 ## Rules
 
