@@ -24,6 +24,7 @@
       "Bash(head *)",
       "Bash(jq *)",
       "Bash(ls *)",
+      "Bash(pass fp/qa-staging/*)",
       "Bash(printf *)",
       "Bash(rg *)",
       "Bash(sed *)",
