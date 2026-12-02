@@ -13,7 +13,7 @@ The DB is reached through a port-forward that the user runs themselves (VPN must
 kubectl -n fin-plat-qa-staging port-forward pod/psql-1 5432:5432
 ```
 
-The user has it aliased as `pf-pg-qa`. If the pod has moved, find it with `kubectl get pods -A | grep -i -E 'psql|postgres'`.
+The user runs it as `pf-pg-qa`, a shell function that reconnects in a loop. If the pod has moved, find it with `kubectl get pods -A | grep -i -E 'psql|postgres'`.
 
 Credentials live in two `pass` entries (GPG passphrase is cached in macOS Keychain, so reads are non-interactive):
 
@@ -38,10 +38,10 @@ psql -h 127.0.0.1 -p 5432 -d fin_plat -X -c 'select 1'
 Don't probe with `pg_isready` or retry in a loop: each connection that closes can drop the port-forward, so probes make it flakier.
 
 - `connection refused` right after a call that succeeded → the port-forward dropped when the previous connection closed and the user's reconnect loop is coming back (about a second). Retry that call once.
-- `connection refused` / `server closed the connection unexpectedly` otherwise, or on the retry → the port-forward isn't running. Stop and ask the user to (re)start it, and suggest an auto-reconnecting loop:
+- `connection refused` / `server closed the connection unexpectedly` otherwise, or on the retry → the port-forward isn't running. Stop and ask the user to (re)start `pf-pg-qa` (reconnecting loop) or, in a shell without it:
 
   ```bash
-  while true; do kubectl -n fin-plat-qa-staging port-forward pod/psql-1 5432:5432; echo "port-forward dropped, reconnecting..."; sleep 1; done
+  while true; do KUBECTL_PORT_FORWARD_WEBSOCKETS=false kubectl -n fin-plat-qa-staging port-forward pod/psql-1 5432:5432; echo "port-forward dropped, reconnecting..."; sleep 1 || break; done
   ```
 
   Don't start the port-forward yourself unless the user asks; it's a long-running process tied to their VPN session.
