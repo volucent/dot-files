@@ -322,3 +322,7 @@ mov2mp4() {
 }
 eval "$(/opt/homebrew/bin/brew shellenv zsh)"
 export PATH="$HOME/.local/bin:$PATH"
+
+# Navigation: `cd <repo>` from anywhere; fp jumps to fin-plat
+cdpath=(~/repos/trend ~/repos/volucent)
+alias fp='cd ~/repos/trend/fin-plat/api-clone-1'
