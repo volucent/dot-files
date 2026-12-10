@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# fp-gql: call the fin-plat staging / qa-staging GraphQL API as a signed-in user.
+#
+# Signs in at most once. The refresh token goes into `pass` (GPG-encrypted);
+# the 1-hour access token is cached in a 0600 file and renewed from the
+# refresh token when it expires or is rejected. `query` never signs in.
+# Tokens are never printed.
+set -euo pipefail
+umask 077
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: fp-gql <env> <command>
+  query '<graphql>' ['<variables-json>']   send a request ('-' reads the query from stdin)
+  status                                  show which tokens are stored (no values)
+  login [--force]                         sign in once with the pass credentials
+  set-refresh | set-access                store a token given on stdin
+  logout                                  forget stored tokens (does not revoke them)
+<env>: staging | qa-staging | qa-staging-2. FP_GQL_USER picks the pass account (default: admin).
+EOF
+  exit 2
+}
+
+die() { printf 'fp-gql: %s\n' "$*" >&2; exit 1; }
+
+[[ $# -ge 2 ]] || usage
+env=$1 cmd=$2
+shift 2
+case $env in staging | qa-staging | qa-staging-2) ;; *) die "unknown env '$env' (staging | qa-staging | qa-staging-2)" ;; esac
+url="https://finance-platform-api-$env.birdsdontexist.com/graphql"
+user=${FP_GQL_USER:-admin}
+
+store=${PASSWORD_STORE_DIR:-$HOME/.password-store}
+creds="fp/$env/gql/$user"
+refresh_entry="$creds/refresh-token"
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/fp-gql"
+access_file="$cache_dir/$env-$user.access"
+mkdir -p "$cache_dir"
+chmod 700 "$cache_dir"
+
+resp="" http=""
+
+have_refresh() { [[ -f "$store/$refresh_entry.gpg" ]]; }
+read_pass() { pass show "$1" | head -n1; }
+
+# JWT payload claim, e.g. `jwt_claim exp < token`.
+jwt_claim() {
+  jq -Rr --arg c "$1" 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/")
+    | . + ("=" * ((4 - length % 4) % 4)) | @base64d | fromjson | .[$c] // empty'
+}
+
+access_valid() {
+  [[ -s $access_file ]] || return 1
+  local exp
+  exp=$(jwt_claim exp < "$access_file" 2>/dev/null) || return 1
+  [[ -n $exp ]] && (( exp > $(date +%s) + 120 ))
+}
+
+# POST the JSON body on stdin. $1 = with-auth | no-auth.
+# Sets $resp (response body) and $http (status code).
+post() {
+  local out
+  out=$(mktemp "$cache_dir/resp.XXXXXX")
+  local args=(-sS -m 60 -o "$out" -w '%{http_code}' -H 'Content-Type: application/json' --data-binary @-)
+  if [[ $1 == with-auth ]]; then
+    http=$(curl "${args[@]}" -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$access_file")") "$url") || { rm -f "$out"; die "request to $url failed"; }
+  else
+    http=$(curl "${args[@]}" "$url") || { rm -f "$out"; die "request to $url failed"; }
+  fi
+  resp=$(cat "$out")
+  rm -f "$out"
+}
+
+unauthenticated() {
+  [[ $http == 401 ]] || jq -e 'any(.errors[]?; .extensions.code == "UNAUTHENTICATED")' <<<"$resp" >/dev/null 2>&1
+}
+
+refresh() {
+  have_refresh || die "no refresh token for $env/$user. Sign in once: fp-gql $env login (or store one: fp-gql $env set-refresh)"
+  local body token
+  body=$(jq -n --rawfile rt <(read_pass "$refresh_entry") \
+    '{query: "mutation($rt: String!) { refreshAccessToken(refreshToken: $rt) { accessToken } }", variables: {rt: ($rt | rtrimstr("\n"))}}')
+  post no-auth <<<"$body"
+  token=$(jq -r '.data.refreshAccessToken.accessToken // empty' <<<"$resp" 2>/dev/null || true)
+  [[ -n $token ]] || die "refresh token for $env/$user was rejected (HTTP $http; it may be revoked). Ask the user before signing in again with: fp-gql $env login --force"
+  printf '%s' "$token" > "$access_file"
+}
+
+ensure_access() { access_valid || refresh; }
+
+store_refresh() { printf '%s\n' "$1" | pass insert -m -f "$refresh_entry" >/dev/null; }
+
+cmd_login() {
+  if have_refresh && [[ ${1:-} != --force ]]; then
+    echo "fp-gql: $env/$user already has a refresh token; no sign-in needed. Use: fp-gql $env query ..." >&2
+    return 0
+  fi
+  [[ -f "$store/$creds/u.gpg" && -f "$store/$creds/p.gpg" ]] ||
+    die "no credentials in pass. Ask the user to add them: pass insert $creds/u && pass insert $creds/p"
+  local body access refresh_token
+  body=$(jq -n --rawfile e <(read_pass "$creds/u") --rawfile p <(read_pass "$creds/p") \
+    '{query: "mutation($e: String!, $p: String!) { signIn(email: $e, password: $p) { accessToken refreshToken } }",
+      variables: {e: ($e | rtrimstr("\n")), p: ($p | rtrimstr("\n"))}}')
+  post no-auth <<<"$body"
+  access=$(jq -r '.data.signIn.accessToken // empty' <<<"$resp" 2>/dev/null || true)
+  refresh_token=$(jq -r '.data.signIn.refreshToken // empty' <<<"$resp" 2>/dev/null || true)
+  if [[ -z $access || -z $refresh_token ]]; then
+    die "sign-in failed (HTTP $http): $(jq -c '[.errors[]?.message]' <<<"$resp" 2>/dev/null || echo 'unreadable response'). Do not retry; ask the user."
+  fi
+  store_refresh "$refresh_token"
+  printf '%s' "$access" > "$access_file"
+  echo "fp-gql: signed in to $env as $user; tokens stored." >&2
+}
+
+cmd_query() {
+  [[ $# -ge 1 ]] || usage
+  local query=$1 vars=${2:-'{}'}
+  [[ $query == - ]] && query=$(cat)
+  jq -e 'type == "object"' <<<"$vars" >/dev/null 2>&1 || die "variables must be a JSON object"
+  local body
+  body=$(jq -n --arg q "$query" --argjson v "$vars" '{query: $q, variables: $v}')
+  ensure_access
+  post with-auth <<<"$body"
+  if unauthenticated; then
+    refresh
+    post with-auth <<<"$body"
+    unauthenticated && die "still unauthenticated after refreshing the access token (HTTP $http). Ask the user."
+  fi
+  [[ $http == 2* ]] || echo "fp-gql: HTTP $http" >&2
+  printf '%s\n' "$resp"
+}
+
+cmd_status() {
+  echo "env:     $env ($url)"
+  echo "user:    $user"
+  if have_refresh; then echo "refresh: stored in pass ($refresh_entry)"; else echo "refresh: none"; fi
+  if [[ -s $access_file ]]; then
+    local exp
+    exp=$(jwt_claim exp < "$access_file" 2>/dev/null || true)
+    if access_valid; then
+      echo "access:  valid until $(date -r "$exp" '+%Y-%m-%d %H:%M:%S')"
+    else
+      echo "access:  expired (renewed from the refresh token on the next query)"
+    fi
+  else
+    echo "access:  none"
+  fi
+}
+
+cmd_set() {
+  local token
+  token=$(tr -d '[:space:]')
+  [[ $token == *.*.* ]] || die "that is not a JWT"
+  local type
+  type=$(jwt_claim tokenType <<<"$token" 2>/dev/null || true)
+  [[ $type == "$1" ]] || die "expected a $1 token, got tokenType '${type:-unknown}'"
+  if [[ $1 == refresh ]]; then store_refresh "$token"; else printf '%s' "$token" > "$access_file"; fi
+  echo "fp-gql: $1 token stored for $env/$user." >&2
+}
+
+cmd_logout() {
+  rm -f "$access_file"
+  if have_refresh; then pass rm -f "$refresh_entry" >/dev/null; fi
+  echo "fp-gql: forgot tokens for $env/$user (not revoked on the server)." >&2
+}
+
+case $cmd in
+  query) cmd_query "$@" ;;
+  status) cmd_status ;;
+  login) cmd_login "$@" ;;
+  set-refresh) cmd_set refresh ;;
+  set-access) cmd_set access ;;
+  logout) cmd_logout ;;
+  *) usage ;;
+esac
