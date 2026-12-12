@@ -67,6 +67,10 @@ link zed/keymap.json ~/.config/zed/keymap.json
 link zed/tasks.json ~/.config/zed/tasks.json
 link zed/themes/umber.json ~/.config/zed/themes/umber.json
 
+# opencode (UI settings + theme; opencode.jsonc stays local)
+link opencode/cli.json ~/.config/opencode/cli.json
+link opencode/themes/claude-desktop.json ~/.config/opencode/themes/claude-desktop.json
+
 # Hammerspoon (files only, so ~/.hammerspoon/keycounts.json stays out of the repo)
 link hammerspoon/init.lua ~/.hammerspoon/init.lua
 link hammerspoon/keycount.lua ~/.hammerspoon/keycount.lua
