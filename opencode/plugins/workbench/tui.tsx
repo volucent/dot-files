@@ -50,7 +50,7 @@ function startOfDay(): number {
 }
 
 // Refresh a value on a timer; errors become a message instead of a crash.
-function poll<T>(read: () => T, ms = REFRESH_MS): () => { value?: T; error?: string } {
+function poll<T>(read: () => T, ms = REFRESH_MS): (() => { value?: T; error?: string }) & { refresh: () => void } {
   const run = () => {
     try {
       return { value: read() }
@@ -61,7 +61,7 @@ function poll<T>(read: () => T, ms = REFRESH_MS): () => { value?: T; error?: str
   const [state, setState] = createSignal(run())
   const timer = setInterval(() => setState(run()), ms)
   onCleanup(() => clearInterval(timer))
-  return state
+  return Object.assign(state, { refresh: () => setState(run()) })
 }
 
 type Row =
@@ -156,6 +156,33 @@ export default Plugin.define({
     refreshWaiting()
     const waitingTimer = setInterval(refreshWaiting, 2000)
 
+    // Delete: hover a row to show ×, click it once to arm (row turns red,
+    // × becomes "del?"), click again within 4s to delete the session and its
+    // subsessions, the same two-press confirm as opencode's session list.
+    const [hovered, setHovered] = createSignal("")
+    const [armed, setArmed] = createSignal("")
+    let disarm: ReturnType<typeof setTimeout> | undefined
+    const deleteSession = async (id: string, title: string, after: () => void) => {
+      if (armed() !== id) {
+        setArmed(id)
+        clearTimeout(disarm)
+        disarm = setTimeout(() => setArmed(""), 4000)
+        return
+      }
+      setArmed("")
+      try {
+        const current = currentSession()
+        const viewingIt = current === id || (current && ctx.data.session.root?.(current) === id)
+        ctx.ui.tabs.close?.(id)
+        if (viewingIt) ctx.ui.router.navigate({ type: "home" })
+        await ctx.client.session.remove({ sessionID: id })
+        ctx.ui.toast?.show?.({ message: `Deleted "${title}"` })
+      } catch (e: any) {
+        ctx.ui.toast?.show?.({ message: `Failed to delete session: ${e?.message ?? e}`, variant: "error" })
+      }
+      after()
+    }
+
     // ---- Left panel ---------------------------------------------------------
     ctx.ui.slot({
       append: "app",
@@ -219,23 +246,42 @@ export default Plugin.define({
                     const current = () => row.id === currentSession()
                     const needsInput = () => waiting().has(row.id)
                     const mark = () => (needsInput() ? "! " : row.busy ? "● " : row.depth ? "└ " : "· ")
-                    const fg = () => (needsInput() ? c.attention() : row.busy ? c.busy() : current() ? c.text() : c.muted())
+                    const isArmed = () => armed() === row.id
+                    const fg = () => (isArmed() || needsInput() ? c.attention() : row.busy ? c.busy() : current() ? c.text() : c.muted())
+                    const button = () => (isArmed() ? " del?" : hovered() === row.id ? " ×" : "")
+                    // opentui delivers the click to the row, not to the button
+                    // inside it, so the row checks whether it landed on the button.
+                    let rowEl: any
                     return (
                       <box
+                        ref={(el: any) => (rowEl = el)}
                         height={1}
-                        onMouseDown={() => {
-                          if (row.id) ctx.ui.router.navigate({ type: "session", sessionID: row.id })
+                        flexDirection="row"
+                        onMouseOver={() => setHovered(row.id)}
+                        onMouseOut={() => hovered() === row.id && setHovered("")}
+                        onMouseDown={(e: any) => {
+                          if (!row.id) return
+                          const right = (rowEl?.x ?? 0) + (rowEl?.width ?? 0)
+                          if (button() && typeof e?.x === "number" && e.x >= right - button().trimStart().length - 1) {
+                            deleteSession(row.id, row.title, tree.refresh)
+                            return
+                          }
+                          setArmed("")
+                          ctx.ui.router.navigate({ type: "session", sessionID: row.id })
                         }}
                       >
-                        <box flexDirection="row" height={1}>
+                        <box flexDirection="row" height={1} flexGrow={1}>
                           <text fg={fg()}>{indent + mark()}</text>
                           <text fg={row.model ? (PROVIDER_COLOR[row.model.provider] ?? OTHER_PROVIDER) : c.faint()}>
                             {(row.model?.tag ?? "").padEnd(3) + " "}
                           </text>
                           <text fg={fg()} attributes={current() ? 1 : 0}>
-                            {cut(row.title, width() - 2 - indent.length - 2 - 4)}
+                            {cut(row.title, width() - 2 - indent.length - 2 - 4 - button().length)}
                           </text>
                         </box>
+                        <Show when={button()}>
+                          <text fg={c.attention()}>{button()}</text>
+                        </Show>
                       </box>
                     )
                   }}
@@ -309,6 +355,7 @@ export default Plugin.define({
     return () => {
       clearInterval(statusTimer)
       clearInterval(waitingTimer)
+      clearTimeout(disarm)
       if (typeof stopListen === "function") stopListen()
       rmSync(file, { force: true })
     }
