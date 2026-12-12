@@ -110,6 +110,31 @@ const FROG_HEIGHT = 11 // 10 lines plus a blank line above
 // walk up to the panel's scrollbox and take the panel's first child, which is
 // the title box (one child, a few rows high). Returns undefined if the layout
 // is not what this expects, so an opencode update can't hide the wrong thing.
+// opencode draws the right panel 42 columns wide, with no setting for it.
+// The plugin narrows it to this; the panel pads 2 columns each side and the
+// content box 1 more on the right, which leaves PANEL_TEXT for our rows.
+const PANEL_WIDTH = 34
+const PANEL_TEXT = PANEL_WIDTH - 5
+
+// The right panel's own box (title, sections, footer), found from a renderable inside it.
+function sidebarBox(el: any): any {
+  for (let node = el; node?.parent; node = node.parent) {
+    const kids = node.parent.getChildren?.() ?? []
+    if (kids.length === 3 && kids[1] === node) return node.parent
+  }
+  return undefined
+}
+
+// Narrow the right panel and the column that holds it. opencode sets the
+// column back to 42 when the layout changes, so this runs on a timer.
+function narrowSidebar(el: any) {
+  const box = sidebarBox(el)
+  if (!box) return
+  if (box.width !== PANEL_WIDTH) box.width = PANEL_WIDTH
+  const column = box.parent
+  if (column && column.width !== PANEL_WIDTH && column.getChildren?.().length === 1) column.width = PANEL_WIDTH
+}
+
 function sidebarTitleBox(el: any): any {
   for (let node = el; node?.parent; node = node.parent) {
     const kids = node.parent.getChildren?.() ?? []
@@ -734,14 +759,13 @@ export default Plugin.define({
       const [hover, setHover] = createSignal(false)
       return (
         <box flexDirection="row" height={1} onMouseOver={() => setHover(true)} onMouseOut={() => setHover(false)} onMouseUp={() => props.onClick()}>
-          <text fg={c.faint()}>{props.label.padEnd(8)}</text>
-          <text fg={hover() ? c.text() : props.fg ?? c.muted()}>{cut(props.text, 26)}</text>
+          <text fg={c.faint()}>{props.label.padEnd(7)}</text>
+          <text fg={hover() ? c.text() : props.fg ?? c.muted()}>{cut(props.text, PANEL_TEXT - 7)}</text>
         </box>
       )
     }
     // One subagent: its state mark, title and how long it ran or has run so
     // far. Click to open it.
-    const SUBAGENT_WIDTH = 36
     const SubagentLine = (props: { s: Subagent; now: number; viewing: boolean }) => {
       const [hover, setHover] = createSignal(false)
       const needsYou = () => waiting().has(props.s.id)
@@ -773,7 +797,7 @@ export default Plugin.define({
           <text fg={fg()} attributes={props.viewing ? 1 : 0}>
             {(() => {
               const head = indent() + mark()
-              const room = SUBAGENT_WIDTH - head.length - time().length - 1
+              const room = PANEL_TEXT - head.length - time().length - 1
               return head + cut(name(), room).padEnd(room) + " " + time()
             })()}
           </text>
@@ -787,13 +811,15 @@ export default Plugin.define({
     ctx.ui.slot({
       append: "sidebar.content",
       render: (input: { sessionID: string }) => {
-        // Hide opencode's session title above the panel's sections.
+        // Hide opencode's session title above the panel's sections, and
+        // keep the panel narrow.
         const hideTitle = (el: any) => {
           const title = sidebarTitleBox(el)
           if (title && title.visible !== false) title.visible = false
+          narrowSidebar(el)
         }
         let self: any
-        const titleTimer = setInterval(() => self && hideTitle(self), 500)
+        const titleTimer = setInterval(() => self && hideTitle(self), 250)
         onCleanup(() => clearInterval(titleTimer))
         const root = () => {
           try {
@@ -835,7 +861,7 @@ export default Plugin.define({
           return b && L().remote && !["main", "master", "develop", "dev", "trunk"].includes(b) ? b : undefined
         }
         const line = (label: string, u: Usage | undefined, extra = "") =>
-          u ? `${label.padEnd(9)}${fmt(u.input + u.output).padStart(6)} tok${u.cost > 0 ? `  $${u.cost.toFixed(2)}` : ""}${extra}` : label
+          u ? `${label.padEnd(8)}${fmt(u.input + u.output).padStart(5)}${u.cost > 0 ? `  $${u.cost.toFixed(2)}` : ""}${extra}` : label
         // Reuse unchanged rows so a refresh doesn't rebuild them (and drop hover).
         const seen = new Map<string, Subagent>()
         const subs = poll(
@@ -893,7 +919,7 @@ export default Plugin.define({
                 <text fg={c.text()} attributes={1}>
                   Subagents
                 </text>
-                <text fg={c.faint()}>{"  " + subsSummary()}</text>
+                <text fg={c.faint()}>{"  " + cut(subsSummary(), PANEL_TEXT - "Subagents  ".length)}</text>
               </box>
               <For each={shownSubs().rows}>
                 {(x) => <SubagentLine s={x} now={now()} viewing={x.id === input.sessionID} />}
@@ -907,12 +933,12 @@ export default Plugin.define({
               Worktree
             </text>
             <text fg={c.muted()}>
-              {"This session  " + (inWorktree() ? "⎇ " + basename(here().value!.directory) : "main checkout")}
+              {cut("This session  " + (inWorktree() ? "⎇ " + basename(here().value!.directory) : "main checkout"), PANEL_TEXT)}
             </text>
-            <text fg={c.muted()}>{"New session → " + (project() ? basename(project()!) : "?")}</text>
+            <text fg={c.muted()}>{cut("New session → " + (project() ? basename(project()!) : "?"), PANEL_TEXT)}</text>
             <box height={1} onMouseDown={() => setNextWorktree(!next())}>
               <text fg={overridden() ? c.busy() : c.muted()}>
-                {`              ${next() ? "[x]" : "[ ]"} worktree${overridden() ? "  (once)" : ""}`}
+                {`  ${next() ? "[x]" : "[ ]"} in a worktree${overridden() ? "  (once)" : ""}`}
               </text>
             </box>
             <text> </text>
@@ -926,7 +952,7 @@ export default Plugin.define({
               {(s) => (
                 <box flexDirection="column">
                   <text fg={c.muted()}>{line("Session", s().tree, s().tree.children > 0 ? `  +${s().tree.children} sub` : "")}</text>
-                  <text fg={c.faint()}>{`  in ${fmt(s().tree.input)} · out ${fmt(s().tree.output)} · cache ${fmt(s().tree.cacheRead)}`}</text>
+                  <text fg={c.faint()}>{`  in ${fmt(s().tree.input)} out ${fmt(s().tree.output)} cache ${fmt(s().tree.cacheRead)}`}</text>
                   <text fg={c.muted()}>{line("Today", s().today, `  ${s().today.sessions} ses`)}</text>
                   <text fg={c.muted()}>{line("7 days", s().week, `  ${s().week.sessions} ses`)}</text>
                   <For each={s().models}>
@@ -985,7 +1011,7 @@ export default Plugin.define({
           if (!w || !w.project || w.directory === w.project) return undefined
           const path = ctx.ui.format?.path?.(w.project) ?? w.project
           // Trim from the left so the repo's own name stays visible.
-          const room = 38 - "⎇ worktree of ".length
+          const room = PANEL_WIDTH - 4 - "⎇ worktree of ".length
           return "⎇ worktree of " + (path.length <= room ? path : "…" + path.slice(path.length - room + 1))
         }
         return (
