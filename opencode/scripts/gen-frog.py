@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the workbench plugin's frog/lizard head as pixel art (frog.ts).
 
-Shapes, not hand-placed pixels: an oval head, round eyes with the left pupil
+Shapes, not hand-placed pixels: an oval head, round eyes (the right one wider) with the left pupil
 looking left and the right one right, nostrils and a smile. Four frames: eyes open, left eye shut,
 both shut, right eye shut. The plugin draws two pixel rows per line with half blocks.
 
@@ -11,6 +11,13 @@ Standard library only.
 """
 import json, math, os
 W, H = 30, 20
+PUPIL = [
+    ".PPP.",
+    "PWPPP",
+    "PPPPP",
+    "PPPPP",
+    ".PPP.",
+]
 def frame(left_closed=False, right_closed=False):
     g = [["." for _ in range(W)] for _ in range(H)]
     def inside_ellipse(x, y, cx, cy, rx, ry): return ((x+.5-cx)/rx)**2 + ((y+.5-cy)/ry)**2 <= 1
@@ -21,22 +28,27 @@ def frame(left_closed=False, right_closed=False):
                 lit = (x - 0.6*y) < 11
                 g[y][x] = "L" if lit else "G"
     # eyes: sockets, whites, pupils
-    # (centre x, centre y, radius, pupil x offset, shut)
-    eyes = [(9.5, 6.6, 4.5, -0.9, left_closed), (21.8, 6.2, 5.1, 1.4, right_closed)]
-    for cx, cy, r, px, closed in eyes:
+    # (centre x, centre y, radius, width, pupil x offset, shut); width stretches
+    # the eye sideways, the pupil stays round
+    eyes = [(9.5, 6.6, 4.5, 4.5, -1.0, left_closed), (22.6, 6.2, 5.1, 6.0, 1.0, right_closed)]
+    for cx, cy, r, rx, px, closed in eyes:
         for y in range(H):
             for x in range(W):
-                d = math.hypot(x+.5-cx, y+.5-cy)
-                if d <= r + 1.0 and y+.5 > cy and g[y][x] != ".": g[y][x] = "G" if x > 13 else "L"
-                if d <= r:
+                e = math.hypot((x+.5-cx) / rx, (y+.5-cy) / r)  # 1 on the eye's edge
+                if e <= 1 + 1.0/r and y+.5 > cy and g[y][x] != ".": g[y][x] = "G" if x > 13 else "L"
+                if e <= 1:
                     if closed:
                         g[y][x] = "L" if x < 14 else "G"
                         if abs(y+.5 - (cy+0.8)) < 0.6: g[y][x] = "d"
                     else:
                         g[y][x] = "W"
-                        if math.hypot(x+.5-(cx+px), y+.5-(cy+0.6)) <= r*0.5: g[y][x] = "P"
         if not closed:
-            g[int(cy+0.6 - r*0.2)][int(cx+px - r*0.2)] = "W"  # glint
+            # the pupil: a fixed round sprite with a highlight, so it keeps its
+            # shape wherever it sits; centred on the eye, moved by px
+            top, left = round(cy + 0.6) - 2, round(cx + px) - 2
+            for dy, row in enumerate(PUPIL):
+                for dx, c in enumerate(row):
+                    if c != "." and g[top+dy][left+dx] == "W": g[top+dy][left+dx] = c
     # nostrils
     for x, y in ((23, 12), (25, 12)): g[y][x] = "n"
     # shade the lower-right edge
