@@ -12,8 +12,11 @@
 // - New sessions start in a fresh git worktree by default (Ctrl+X N, which ⌘N
 //   sends). Opt the next one out in the right panel; set a project's default
 //   on its page. Sessions are grouped by project, worktrees included (⎇).
-// - Right: usage for the session tree, today and the last 7 days, in the
-//   sidebar under opencode's own Context section.
+// - Right: the keys for common actions and the slash commands you use most,
+//   then usage for the session tree, today and the last 7 days, under
+//   opencode's own Context section. The session title at the top of that
+//   panel is hidden (opencode has no setting for it), and its MCP section is
+//   switched off in cli.json (plugin_enabled).
 // - A small grey lizard at the bottom of the left panel that blinks now and then.
 // - Status file for the Hammerspoon menu bar (see hammerspoon/opencode.lua).
 import { Plugin } from "@opencode/plugin/tui"
@@ -25,7 +28,7 @@ import { basename, join } from "node:path"
 import { modelTag, type ModelTag } from "./model"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadSettings, saveSettings, type Settings } from "./settings"
-import { sessionTree, projectSessions, sessionLocation, usageOfTree, usageSince, modelsSince, type SessionRow, type Usage } from "./db"
+import { sessionTree, projectSessions, sessionLocation, usageOfTree, usageSince, modelsSince, slashCommands, type SessionRow, type Usage } from "./db"
 
 const REFRESH_MS = 3000
 const ROOT_LIMIT = 40
@@ -93,6 +96,50 @@ function frogLines(bg: string): Record<FrogFrame, Run[][]> {
   return lines
 }
 const FROG_HEIGHT = 11 // 10 lines plus a blank line above
+
+// Common actions shown in the right panel, with the keys opencode has bound
+// to them right now (so a rebinding in cli.json shows up here).
+const KEY_ACTIONS: Array<[id: string, label: string]> = [
+  ["command.palette.show", "commands"],
+  ["session.list", "sessions"],
+  ["open.menu", "recent"],
+  ["model.list", "models"],
+  ["model.cycle_recent", "last model"],
+  ["agent.cycle", "next agent"],
+  ["session.child.first", "subagents"],
+  ["session.parent", "parent session"],
+  ["session.interrupt", "interrupt"],
+  ["session.compact", "compact"],
+  ["session.undo", "undo message"],
+  ["prompt.editor", "editor"],
+  ["messages.copy", "copy message"],
+]
+function shortKey(k: string): string {
+  return k
+    .replace(/ctrl\+/g, "^")
+    .replace(/shift\+/g, "⇧")
+    .replace(/alt\+/g, "⌥")
+    .replace(/super\+/g, "⌘")
+    .replace(/escape/g, "esc")
+    .replace(/return/g, "⏎")
+}
+
+// The session title box at the top of opencode's right panel. There is no
+// option or slot for it, so it is found from one of our own sidebar sections:
+// walk up to the panel's scrollbox and take the panel's first child, which is
+// the title box (one child, a few rows high). Returns undefined if the layout
+// is not what this expects, so an opencode update can't hide the wrong thing.
+function sidebarTitleBox(el: any): any {
+  for (let node = el; node?.parent; node = node.parent) {
+    const kids = node.parent.getChildren?.() ?? []
+    if (kids.length === 3 && kids[1] === node) {
+      const title = kids[0]
+      if ((title.getChildren?.() ?? []).length === 1 && (title.height ?? 99) <= 6) return title
+      return undefined
+    }
+  }
+  return undefined
+}
 
 function fmt(n: number): string {
   if (n >= 1e9) return (n / 1e9).toFixed(1) + "B"
@@ -668,10 +715,72 @@ export default Plugin.define({
       },
     })
 
-    // ---- Right panel: usage -------------------------------------------------
+    // ---- Right panel: keys and commands, then usage --------------------------
+    const [slash, setSlash] = createSignal<Array<{ name: string; count: number }>>([])
+    const loadSlash = () => {
+      try {
+        setSlash(slashCommands(5))
+      } catch {}
+    }
+    const slashFirst = setTimeout(loadSlash, 3000)
+    const slashTimer = setInterval(loadSlash, 3600_000)
+    const keyOf = (id: string): string | undefined => {
+      try {
+        const k = ctx.keymap.shortcuts?.(id)?.[0]
+        return k ? shortKey(String(k)) : undefined
+      } catch {
+        return undefined
+      }
+    }
     ctx.ui.slot({
       append: "sidebar.content",
       render: (input: { sessionID: string }) => {
+        // Hide opencode's session title above the panel's sections.
+        const hideTitle = (el: any) => {
+          const title = sidebarTitleBox(el)
+          if (title && title.visible !== false) title.visible = false
+        }
+        let self: any
+        const titleTimer = setInterval(() => self && hideTitle(self), 500)
+        onCleanup(() => clearInterval(titleTimer))
+        const keys = () =>
+          [["⌘N", "new session"] as [string, string]].concat(
+            KEY_ACTIONS.flatMap(([id, label]) => {
+              const k = keyOf(id)
+              return k ? [[k, label] as [string, string]] : []
+            }),
+          )
+        const keyW = () => Math.min(10, Math.max(...keys().map(([k]) => k.length)) + 2)
+        const commands = (
+          <box flexDirection="column" ref={(el: any) => { self = el; setTimeout(() => hideTitle(el), 0) }}>
+            <text fg={c.text()} attributes={1}>
+              Keys
+            </text>
+            <For each={keys()}>
+              {([k, label]) => (
+                <box flexDirection="row" height={1}>
+                  <text fg={c.muted()}>{k.padEnd(keyW())}</text>
+                  <text fg={c.faint()}>{label}</text>
+                </box>
+              )}
+            </For>
+            <Show when={slash().length > 0}>
+              <text> </text>
+              <text fg={c.text()} attributes={1}>
+                Your commands
+              </text>
+              <For each={slash()}>
+                {(cmd) => (
+                  <box flexDirection="row" height={1}>
+                    <text fg={c.muted()}>{cmd.name}</text>
+                    <text fg={c.faint()}>{`  ${cmd.count}×`}</text>
+                  </box>
+                )}
+              </For>
+            </Show>
+            <text> </text>
+          </box>
+        )
         const root = () => {
           try {
             return ctx.data.session.root(input.sessionID) ?? input.sessionID
@@ -694,6 +803,7 @@ export default Plugin.define({
         const overridden = () => nextWorktree() !== undefined && project() && nextWorktree() !== projectUsesWorktree(project()!)
         return (
           <box flexDirection="column">
+            {commands}
             <text fg={c.text()} attributes={1}>
               Worktree
             </text>
@@ -747,6 +857,8 @@ export default Plugin.define({
     return () => {
       clearInterval(statusTimer)
       clearInterval(waitingTimer)
+      clearTimeout(slashFirst)
+      clearInterval(slashTimer)
       if (typeof stopRoute === "function") stopRoute()
       if (typeof stopCommands === "function") stopCommands()
       clearTimeout(disarm)

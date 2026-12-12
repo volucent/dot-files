@@ -2,5 +2,6 @@
   "$schema": "https://opencode.ai/v2/cli.json",
   "theme": { "name": "slate", "mode": "dark" },
   "session": { "sidebar": "auto", "markdown": "rendered", "tps": true },
-  "tabs": { "mode": "on", "layout": "vertical", "indicators": "status" }
+  "tabs": { "mode": "on", "layout": "vertical", "indicators": "status" },
+  "plugins": ["-opencode.sidebar.mcp"]
 }
