@@ -14,6 +14,7 @@
 //   on its page. Sessions are grouped by project, worktrees included (⎇).
 // - Right: usage for the session tree, today and the last 7 days, in the
 //   sidebar under opencode's own Context section.
+// - A small lizard at the bottom of the right panel that blinks now and then.
 // - Status file for the Hammerspoon menu bar (see hammerspoon/opencode.lua).
 import { Plugin } from "@opencode/plugin/tui"
 import { useKeyboard } from "@opentui/solid"
@@ -614,6 +615,72 @@ export default Plugin.define({
                 </box>
               )}
             </Show>
+          </box>
+        )
+      },
+    })
+
+    // ---- Lizard: blinks one eye, then the other, then sits still -------------
+    // Cheap: plain text, and nothing redraws between the few timed events.
+    const LIZARD_BODY = [
+      "   ▐█████▌",
+      " ▀▄ ▀███▀ ▄▀",
+      "    ▐███▌",
+      " ▄▀ ▄███▄ ▀▄",
+      "     ▀██▄",
+    ]
+    const TAIL = ["        ▀▀▄▄", "        ▀▀▄▄▖", "        ▀▀▄▀"]
+    const LIZARD_W = 14 // every line padded to this, so nothing re-centres them
+    const GREEN = "#8aaa96" // Slate green
+    const GOLD = "#f0c674" // Slate gold
+    ctx.ui.slot({
+      append: "sidebar.footer",
+      render: () => {
+        const [leftOpen, setLeftOpen] = createSignal(true)
+        const [rightOpen, setRightOpen] = createSignal(true)
+        const [shift, setShift] = createSignal(0)
+        const [tail, setTail] = createSignal(0)
+        const timers = new Set<ReturnType<typeof setTimeout>>()
+        const after = (ms: number, f: () => void) => {
+          const t = setTimeout(() => (timers.delete(t), f()), ms)
+          timers.add(t)
+        }
+        const between = (a: number, b: number) => a + Math.random() * (b - a)
+        // Blink: left eye, short pause, right eye; then wait 6–16s.
+        const blink = () => {
+          setLeftOpen(false)
+          after(150, () => setLeftOpen(true))
+          after(400, () => setRightOpen(false))
+          after(550, () => setRightOpen(true))
+          after(between(6000, 16000), blink)
+        }
+        // Jitter while still: a one-column twitch or a tail flick every few seconds.
+        const jitter = () => {
+          const roll = Math.random()
+          if (roll < 0.35) {
+            setShift(Math.random() < 0.5 ? -1 : 1)
+            after(180, () => setShift(0))
+          } else if (roll < 0.6) {
+            setTail(1 + Math.floor(Math.random() * 2))
+            after(350, () => setTail(0))
+          }
+          after(between(2500, 6000), jitter)
+        }
+        after(between(2000, 5000), blink)
+        after(between(1500, 4000), jitter)
+        onCleanup(() => timers.forEach(clearTimeout))
+        const eye = (open: () => boolean) => <text fg={open() ? GOLD : GREEN}>{open() ? "●" : "─"}</text>
+        return (
+          <box flexDirection="column" alignItems="flex-start" width={LIZARD_W + 2} paddingLeft={1 + shift()} paddingTop={1}>
+            <box flexDirection="row" height={1} width={LIZARD_W}>
+              <text fg={GREEN}>{"    ▄"}</text>
+              {eye(leftOpen)}
+              <text fg={GREEN}>▄</text>
+              {eye(rightOpen)}
+              <text fg={GREEN}>{"▄".padEnd(LIZARD_W - 8)}</text>
+            </box>
+            <For each={LIZARD_BODY}>{(line) => <text fg={GREEN}>{line.padEnd(LIZARD_W)}</text>}</For>
+            <text fg={GREEN}>{TAIL[tail()].padEnd(LIZARD_W)}</text>
           </box>
         )
       },
