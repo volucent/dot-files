@@ -22,6 +22,8 @@ export type SessionRow = {
   title: string | null
   updated: number
   busy: boolean
+  modelID?: string
+  providerID?: string
 }
 
 // Recent root sessions (always including `pinnedRoot`) plus all their
@@ -38,7 +40,8 @@ export function sessionTree(rootLimit: number, pinnedRoot = ""): SessionRow[] {
          union select ?2
        )
        select id, parent_id as parentID, directory, title, time_updated as updated,
-              coalesce(time_busy, 0) > coalesce(time_idle, 0) as busy
+              coalesce(time_busy, 0) > coalesce(time_idle, 0) as busy,
+              json_extract(model, '$.id') as modelID, json_extract(model, '$.providerID') as providerID
        from session_v2
        where time_archived is null
          and (id in (select id from roots) or parent_id in (select id from roots))

@@ -15,6 +15,7 @@ import { createSignal, For, Show, onCleanup } from "solid-js"
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
+import { modelTag, type ModelTag } from "./model"
 import { sessionTree, usageOfTree, usageSince, modelsSince, type SessionRow, type Usage } from "./db"
 
 const REFRESH_MS = 3000
@@ -24,6 +25,10 @@ let lastBox = { x: 0, y: 0 }
 const STATUS_DIR = join(homedir(), ".local/state/opencode-workbench")
 
 // Slate fallbacks (style/README.md) in case a theme token is missing.
+// Model tag colour by provider (Slate palette).
+const PROVIDER_COLOR: Record<string, string> = { anthropic: "#c4a084", openai: "#8aaa96", meta: "#8a9cba", "meta-llama": "#8a9cba", google: "#84a8ae", vertex: "#84a8ae" }
+const OTHER_PROVIDER = "#a898b8"
+
 const FALLBACK = { text: "#b0ada8", muted: "#8f8d89", faint: "#6b7079", accent: "#c4a084", busy: "#bfad88", attention: "#b08080", bg: "#181b1f" }
 
 function fmt(n: number): string {
@@ -61,7 +66,7 @@ function poll<T>(read: () => T, ms = REFRESH_MS): () => { value?: T; error?: str
 
 type Row =
   | { kind: "group"; label: string }
-  | { kind: "session"; id: string; title: string; depth: number; busy: boolean }
+  | { kind: "session"; id: string; title: string; depth: number; busy: boolean; model?: ModelTag }
 
 // Subsessions are hidden unless they wait for your input (a permission or a
 // question), or lead to one that does. Roots always show.
@@ -82,7 +87,7 @@ function buildRows(sessions: SessionRow[], currentRoot: string, waiting: Set<str
   const needsYou = (s: SessionRow): boolean => waiting.has(s.id) || (byParent.get(s.id) ?? []).some(needsYou)
   const rows: Row[] = []
   const add = (s: SessionRow, depth: number) => {
-    rows.push({ kind: "session", id: s.id, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy })
+    rows.push({ kind: "session", id: s.id, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, model: modelTag(s.modelID, s.providerID) })
     for (const k of byParent.get(s.id) ?? []) if (needsYou(k)) add(k, depth + 1)
   }
   // The current session's project goes first, with the current session in it.
@@ -222,9 +227,15 @@ export default Plugin.define({
                           if (row.id) ctx.ui.router.navigate({ type: "session", sessionID: row.id })
                         }}
                       >
-                        <text fg={fg()} attributes={current() ? 1 : 0}>
-                          {cut(indent + mark() + row.title, width() - 2)}
-                        </text>
+                        <box flexDirection="row" height={1}>
+                          <text fg={fg()}>{indent + mark()}</text>
+                          <text fg={row.model ? (PROVIDER_COLOR[row.model.provider] ?? OTHER_PROVIDER) : c.faint()}>
+                            {(row.model?.tag ?? "").padEnd(3) + " "}
+                          </text>
+                          <text fg={fg()} attributes={current() ? 1 : 0}>
+                            {cut(row.title, width() - 2 - indent.length - 2 - 4)}
+                          </text>
+                        </box>
                       </box>
                     )
                   }}
