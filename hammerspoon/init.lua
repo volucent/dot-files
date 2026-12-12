@@ -79,6 +79,8 @@ hs.shutdownCallback = function() keycount.save() end
 
 -- opencode sessions in the menu bar: waiting for you, working, today's tokens.
 opencodeStatus = require("opencode")
+-- ⌘N in an opencode window starts a new opencode session instead of a new Ghostty window.
+opencodeKeys = require("opencode-keys")
 
 -- COC+R reloads this file after you edit it.
 hs.hotkey.bind(COC, "R", hs.reload)

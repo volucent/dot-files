@@ -1,6 +1,6 @@
 # Hammerspoon
 
-App hotkeys, a key-usage counter and opencode status in the menu bar. `install-mac.sh` links `init.lua`, `keycount.lua` and `opencode.lua` into `~/.hammerspoon/`.
+App hotkeys, a key-usage counter and opencode status in the menu bar. `install-mac.sh` links `init.lua`, `keycount.lua`, `opencode.lua` and `opencode-keys.lua` into `~/.hammerspoon/`.
 
 ## opencode menu bar
 
@@ -8,6 +8,16 @@ App hotkeys, a key-usage counter and opencode status in the menu bar. `install-m
 
 - Working sessions and usage come from opencode's database, read-only.
 - "Waiting for you" comes from status files the opencode `workbench` plugin writes per open window (`~/.local/state/opencode-workbench/`), since the database doesn't record it.
+
+## opencode shortcuts
+
+Ghostty handles every ⌘ shortcut itself, so opencode never sees them. `opencode-keys.lua` catches them first, but only when the focused Ghostty window is opencode (its title starts with `OC | `, or is `OpenCode` on the home screen). In every other window they keep their Ghostty meaning.
+
+| Shortcut | In an opencode window |
+|---|---|
+| ⌘N | New opencode session (sends Ctrl+X N) instead of a new Ghostty window |
+
+Add more in `M.bindings`.
 
 ## COC
 
