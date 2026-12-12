@@ -161,3 +161,22 @@ export function lastProject(): string | undefined {
     .get() as { project?: string } | null
   return row?.project ?? undefined
 }
+
+// A session's title and its first few user messages (cut to 4000 characters
+// each), for finding the ticket or MR it is about. Older sessions keep their
+// messages in message/part, newer ones in session_message.
+export function sessionTexts(id: string): { title: string; messages: string[] } {
+  const db = open()
+  const title = (db.query(`select title from session_v2 where id = ?1`).get(id) as { title?: string } | null)?.title ?? ""
+  const rows = db
+    .query(
+      `select substr(json_extract(data, '$.text'), 1, 4000) as text from (
+         select data, seq as at from session_message where session_id = ?1 and type = 'user' order by seq limit 3)
+       union all
+       select substr(json_extract(p.data, '$.text'), 1, 4000) from part p join message m on m.id = p.message_id
+         where p.session_id = ?1 and p.data like '{"type":"text"%' and json_extract(m.data, '$.role') = 'user'
+         and coalesce(json_extract(p.data, '$.synthetic'), 0) = 0`,
+    )
+    .all(id) as Array<{ text: string | null }>
+  return { title, messages: rows.map((r) => r.text ?? "").filter(Boolean).slice(0, 4) }
+}

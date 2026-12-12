@@ -1,0 +1,138 @@
+// Links for a session: its Linear ticket and its GitLab/GitHub branch and
+// merge request. Uses only git, glab and gh as already installed and signed
+// in; every call runs in the background with a timeout, never on the UI thread.
+// Plain module: only the plugin's entry file can import solid-js.
+import { execFile, spawn } from "node:child_process"
+
+// Linear: the workspace in issue URLs, and the team keys a ticket id can have.
+export const LINEAR_WORKSPACE = "trendinc"
+export const LINEAR_TEAMS = ["FP", "TRU", "BE", "TRE"]
+
+export type Remote = { kind: "gitlab" | "github"; host: string; path: string; web: string }
+export type Review = { kind: "mr" | "pr"; number: number; url: string; state?: string; draft?: boolean; title?: string }
+export type GitInfo = { branch: string; remote?: Remote; review?: Review }
+
+function run(cmd: string, args: string[], cwd: string, timeout = 8000): Promise<string> {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { cwd, timeout, env: { ...process.env, NO_COLOR: "1", GLAB_NO_PROMPT: "1", GH_PROMPT_DISABLED: "1" } }, (err, stdout) =>
+      resolve(err ? "" : String(stdout).trim()),
+    )
+  })
+}
+
+// git@host:group/repo.git, ssh://git@host/group/repo.git or https://host/group/repo(.git)
+export function parseRemote(url: string): Remote | undefined {
+  const m = url.match(/^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[:/](.+?)(?:\.git)?\/?$/i)
+  if (!m) return undefined
+  const [, host, path] = m
+  return { kind: host === "github.com" ? "github" : "gitlab", host, path, web: `https://${host}/${path}` }
+}
+
+export function branchUrl(r: Remote, branch: string): string {
+  const b = branch.split("/").map(encodeURIComponent).join("/")
+  return r.kind === "github" ? `${r.web}/tree/${b}` : `${r.web}/-/tree/${b}`
+}
+
+export function reviewUrl(r: Remote, number: number): string {
+  return r.kind === "github" ? `${r.web}/pull/${number}` : `${r.web}/-/merge_requests/${number}`
+}
+
+const DEFAULT_BRANCHES = new Set(["main", "master", "develop", "dev", "trunk"])
+
+async function findReview(dir: string, remote: Remote, branch: string): Promise<Review | undefined> {
+  if (!branch || DEFAULT_BRANCHES.has(branch)) return undefined
+  try {
+    if (remote.kind === "gitlab") {
+      const out = await run("glab", ["mr", "list", "--source-branch", branch, "--all", "-F", "json", "-P", "5"], dir)
+      const mr = (JSON.parse(out || "[]") as any[]).sort((a, b) => (a.state === "opened" ? -1 : 0) - (b.state === "opened" ? -1 : 0))[0]
+      return mr ? { kind: "mr", number: mr.iid, url: mr.web_url, state: mr.state, draft: Boolean(mr.draft), title: mr.title } : undefined
+    }
+    const out = await run("gh", ["pr", "list", "--head", branch, "--state", "all", "--json", "number,url,state,isDraft,title", "--limit", "5"], dir)
+    const pr = (JSON.parse(out || "[]") as any[])[0]
+    return pr ? { kind: "pr", number: pr.number, url: pr.url, state: String(pr.state).toLowerCase(), draft: Boolean(pr.isDraft), title: pr.title } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// One MR/PR by number (when the session names it but its folder is not on
+// that branch, e.g. a review session in the main checkout); cached 5 minutes.
+const byNumber = new Map<string, { at: number; value: Promise<Review | undefined> }>()
+export function reviewByNumber(dir: string, remote: Remote, number: number): Promise<Review | undefined> {
+  const key = `${remote.web}#${number}`
+  const hit = byNumber.get(key)
+  if (hit && Date.now() - hit.at < 300_000) return hit.value
+  const value = (async (): Promise<Review | undefined> => {
+    try {
+      if (remote.kind === "gitlab") {
+        const mr = JSON.parse((await run("glab", ["mr", "view", String(number), "-F", "json"], dir)) || "null")
+        return mr ? { kind: "mr", number, url: mr.web_url ?? reviewUrl(remote, number), state: mr.state, draft: Boolean(mr.draft), title: mr.title } : undefined
+      }
+      const pr = JSON.parse((await run("gh", ["pr", "view", String(number), "--json", "number,url,state,isDraft,title"], dir)) || "null")
+      return pr ? { kind: "pr", number, url: pr.url, state: String(pr.state).toLowerCase(), draft: Boolean(pr.isDraft), title: pr.title } : undefined
+    } catch {
+      return undefined
+    }
+  })()
+  byNumber.set(key, { at: Date.now(), value })
+  return value
+}
+
+// Branch, remote and open MR/PR of a folder; cached per folder for a minute.
+const cache = new Map<string, { at: number; value: Promise<GitInfo> }>()
+export function gitInfo(dir: string): Promise<GitInfo> {
+  const hit = cache.get(dir)
+  if (hit && Date.now() - hit.at < 60_000) return hit.value
+  const value = (async (): Promise<GitInfo> => {
+    const [branch, url] = await Promise.all([run("git", ["branch", "--show-current"], dir, 3000), run("git", ["remote", "get-url", "origin"], dir, 3000)])
+    const remote = url ? parseRemote(url) : undefined
+    const review = remote ? await findReview(dir, remote, branch) : undefined
+    return { branch, remote, review }
+  })()
+  cache.set(dir, { at: Date.now(), value })
+  return value
+}
+
+// A Linear ticket id (e.g. FP-634) from the first text that names one: a
+// Linear URL anywhere wins, then a bare id with a known team key.
+export function linearTicket(...texts: Array<string | undefined>): string | undefined {
+  const url = new RegExp(`linear\\.app/${LINEAR_WORKSPACE}/issue/([A-Z]+-\\d+)`, "i")
+  for (const t of texts) {
+    const m = t?.match(url)
+    if (m) return m[1].toUpperCase()
+  }
+  const id = new RegExp(`(?:^|[^A-Za-z0-9])((?:${LINEAR_TEAMS.join("|")})-\\d+)(?![0-9])`, "i")
+  for (const t of texts) {
+    const m = t?.match(id)
+    if (m) return m[1].toUpperCase()
+  }
+  return undefined
+}
+
+export function linearUrl(ticket: string): string {
+  return `https://linear.app/${LINEAR_WORKSPACE}/issue/${ticket}`
+}
+
+// An MR/PR number named in a session's own text: a URL to this repo's
+// MR/PR, or "Merge request #1181" / "MR !1181" / "PR #12".
+export function reviewNumber(remote: Remote | undefined, ...texts: Array<string | undefined>): number | undefined {
+  if (remote) {
+    const path = remote.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    const url = new RegExp(`${remote.host.replace(/\./g, "\\.")}/${path}/(?:-/merge_requests|pull)/(\\d+)`)
+    for (const t of texts) {
+      const m = t?.match(url)
+      if (m) return Number(m[1])
+    }
+  }
+  for (const t of texts) {
+    const m = t?.match(/\b(?:merge request|pull request|MR|PR)\s*[#!](\d+)/i)
+    if (m) return Number(m[1])
+  }
+  return undefined
+}
+
+export function openUrl(url: string) {
+  try {
+    spawn("open", [url], { stdio: "ignore", detached: true }).unref()
+  } catch {}
+}

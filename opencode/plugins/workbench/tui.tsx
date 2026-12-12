@@ -17,8 +17,11 @@
 //   or else the project you worked in last. The right panel names it, the left
 //   panel highlights its group, and "+" on any group starts a session there.
 // - Right panel footer: for a worktree session, the repo it belongs to.
-// - Right: worktree status and usage for the session tree, today and the
-//   last 7 days, under opencode's own Context section. The session title at the top of that
+// - Right: the session's Linear ticket and its GitLab/GitHub MR, PR or branch
+//   (click to open), worktree status, and usage
+//   for the session tree, today and the last 7 days, under opencode's own
+//   Context section.
+// - Middle: "Jump to my last prompt" above the prompt box. The session title at the top of that
 //   panel is hidden (opencode has no setting for it), and its MCP section is
 //   switched off in cli.json (plugin_enabled).
 // - A small grey lizard at the bottom of the left panel that blinks now and then.
@@ -32,7 +35,8 @@ import { basename, join } from "node:path"
 import { modelTag, type ModelTag } from "./model"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadSettings, saveSettings, type Settings } from "./settings"
-import { sessionTree, projectSessions, sessionLocation, usageOfTree, usageSince, modelsSince, lastProject, type SessionRow, type Usage } from "./db"
+import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, type Remote, type Review } from "./links"
+import { sessionTree, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, type SessionRow, type Usage } from "./db"
 
 const REFRESH_MS = 3000
 const ROOT_LIMIT = 40
@@ -715,7 +719,18 @@ export default Plugin.define({
       },
     })
 
-    // ---- Right panel: worktree and usage --------------------------------------
+    // ---- Right panel: links, worktree, usage ----------------------------------
+    type Links = { root: string; ticket?: string; review?: Review; branch?: string; remote?: Remote }
+    // Clickable line: label, text, and "↗"; brighter on hover.
+    const LinkLine = (props: { label: string; text: string; onClick: () => void; fg?: string }) => {
+      const [hover, setHover] = createSignal(false)
+      return (
+        <box flexDirection="row" height={1} onMouseOver={() => setHover(true)} onMouseOut={() => setHover(false)} onMouseUp={() => props.onClick()}>
+          <text fg={c.faint()}>{props.label.padEnd(8)}</text>
+          <text fg={hover() ? c.text() : props.fg ?? c.muted()}>{cut(props.text, 26)}</text>
+        </box>
+      )
+    }
     ctx.ui.slot({
       append: "sidebar.content",
       render: (input: { sessionID: string }) => {
@@ -740,6 +755,32 @@ export default Plugin.define({
           week: usageSince(Date.now() - 7 * 86400_000),
           models: modelsSince(startOfDay()),
         }))
+        // Ticket and MR/PR/branch links, looked up in the background.
+        const [links, setLinks] = createSignal<Links>({ root: "" })
+        const loadLinks = async () => {
+          const id = root()
+          try {
+            const loc = sessionLocation(id)
+            if (!loc) return
+            const texts = sessionTexts(id)
+            const g = await gitInfo(loc.directory)
+            let review = g.review
+            const named = reviewNumber(g.remote, texts.title, ...texts.messages)
+            if (!review && named && g.remote) review = await reviewByNumber(loc.directory, g.remote, named)
+            const ticket = linearTicket(g.branch, review?.title, texts.title, ...texts.messages)
+            if (root() === id) setLinks({ root: id, ticket, review, branch: g.branch, remote: g.remote })
+          } catch {}
+        }
+        void loadLinks()
+        const linksTimer = setInterval(() => void loadLinks(), 30_000)
+        onCleanup(() => clearInterval(linksTimer))
+        const L = () => (links().root === root() ? links() : { root: "" } as Links)
+        const reviewText = (r: Review) =>
+          `${r.kind === "mr" ? "!" : "#"}${r.number}${r.draft ? " draft" : ""}${r.state && r.state !== "opened" && r.state !== "open" ? " " + r.state : ""} ↗`
+        const showBranch = () => {
+          const b = L().branch
+          return b && L().remote && !["main", "master", "develop", "dev", "trunk"].includes(b) ? b : undefined
+        }
         const line = (label: string, u: Usage | undefined, extra = "") =>
           u ? `${label.padEnd(9)}${fmt(u.input + u.output).padStart(6)} tok${u.cost > 0 ? `  $${u.cost.toFixed(2)}` : ""}${extra}` : label
         const here = poll(() => sessionLocation(root()))
@@ -749,6 +790,24 @@ export default Plugin.define({
         const overridden = () => nextWorktree() !== undefined && project() && nextWorktree() !== projectUsesWorktree(project()!)
         return (
           <box flexDirection="column" ref={(el: any) => { self = el; setTimeout(() => hideTitle(el), 0) }}>
+            <Show when={L().ticket || L().review || showBranch() || L().remote}>
+              <text fg={c.text()} attributes={1}>
+                Session
+              </text>
+              <Show when={L().ticket}>
+                <LinkLine label="Linear" text={L().ticket + " ↗"} onClick={() => openUrl(linearUrl(L().ticket!))} />
+              </Show>
+              <Show when={L().review}>
+                <LinkLine label={L().review!.kind === "mr" ? "MR" : "PR"} text={reviewText(L().review!)} onClick={() => openUrl(L().review!.url)} />
+              </Show>
+              <Show when={showBranch()}>
+                <LinkLine label="Branch" text={showBranch()! + " ↗"} onClick={() => openUrl(branchUrl(L().remote!, showBranch()!))} />
+              </Show>
+              <Show when={!L().review && !showBranch() && L().remote}>
+                <LinkLine label="Repo" text={L().remote!.path.split("/").pop() + " ↗"} onClick={() => openUrl(L().remote!.web)} />
+              </Show>
+              <text> </text>
+            </Show>
             <text fg={c.text()} attributes={1}>
               Worktree
             </text>
@@ -781,6 +840,32 @@ export default Plugin.define({
                 </box>
               )}
             </Show>
+          </box>
+        )
+      },
+    })
+
+    // ---- Middle: jump to my last prompt --------------------------------------
+    // A row above the prompt box; runs opencode's own "last user message"
+    // command (alt+end), which scrolls the session to it.
+    ctx.ui.slot({
+      append: "session.composer.top",
+      render: () => {
+        const [hover, setHover] = createSignal(false)
+        return (
+          <box height={1} flexDirection="row" justifyContent="flex-end">
+            <box
+              paddingLeft={1}
+              onMouseOver={() => setHover(true)}
+              onMouseOut={() => setHover(false)}
+              onMouseUp={() => {
+                try {
+                  ctx.keymap.dispatch?.("session.messages_last_user")
+                } catch {}
+              }}
+            >
+              <text fg={hover() ? c.text() : c.faint()}>Jump to my last prompt ↑</text>
+            </box>
           </box>
         )
       },
