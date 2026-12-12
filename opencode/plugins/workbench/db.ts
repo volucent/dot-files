@@ -161,27 +161,3 @@ export function lastProject(): string | undefined {
     .get() as { project?: string } | null
   return row?.project ?? undefined
 }
-
-// Slash commands the user has typed (e.g. /grill-me-with-docs), most used
-// first, from both message tables (opencode keeps older sessions in
-// message/part and newer ones in session_message). Paths like /Users/… are
-// not commands, so only "/word" first tokens count.
-export function slashCommands(limit: number): Array<{ name: string; count: number }> {
-  const texts = open()
-    .query(
-      // The raw-JSON prefix test is a cheap pre-filter (the JSON is written
-      // without spaces); json_extract then reads only the few rows that pass.
-      `select json_extract(p.data, '$.text') as text from part p join message m on m.id = p.message_id
-         where p.data like '{"type":"text","text":"/%' and json_extract(m.data, '$.role') = 'user'
-       union all
-       select json_extract(data, '$.text') from session_message
-         where type = 'user' and data like '{"text":"/%'`,
-    )
-    .all() as Array<{ text: string | null }>
-  const counts = new Map<string, number>()
-  for (const { text } of texts) {
-    const name = (text ?? "").trim().split(/\s+/)[0]
-    if (/^\/[a-z][a-z0-9_-]*$/i.test(name)) counts.set(name, (counts.get(name) ?? 0) + 1)
-  }
-  return [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, limit)
-}
