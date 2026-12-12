@@ -357,7 +357,7 @@ export default Plugin.define({
       // Blink: the left eye shuts, the right one follows halfway through the
       // left's blink (both shut for a moment), then each opens in the same
       // order; then wait 6–16s.
-      const BLINK_MS = 160
+      const BLINK_MS = 350 // how long each eye stays shut
       const blink = () => {
         setFrame("leftShut")
         after(BLINK_MS / 2, () => setFrame("bothShut"))
