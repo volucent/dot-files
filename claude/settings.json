@@ -24,6 +24,7 @@
       "Bash(head *)",
       "Bash(jq *)",
       "Bash(ls *)",
+      "Bash(opencode:*)",
       "Bash(pass fp/qa-staging/*)",
       "Bash(printf *)",
       "Bash(rg *)",
