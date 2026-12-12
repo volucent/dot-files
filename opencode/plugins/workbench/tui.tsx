@@ -16,6 +16,7 @@
 //   opencode was started: the open session's project, the open project page,
 //   or else the project you worked in last. The right panel names it, the left
 //   panel highlights its group, and "+" on any group starts a session there.
+// - Right panel footer: for a worktree session, the repo it belongs to.
 // - Right: the keys for common actions and the slash commands you use most,
 //   then usage for the session tree, today and the last 7 days, under
 //   opencode's own Context section. The session title at the top of that
@@ -864,6 +865,36 @@ export default Plugin.define({
               )}
             </Show>
           </box>
+        )
+      },
+    })
+
+    // ---- Right panel footer: which repo a worktree belongs to --------------
+    // opencode's own footer shows the session's folder and branch; for a
+    // worktree that is a generated name under ~/.local/share/opencode, so name
+    // the repo it was made from on the line below.
+    ctx.ui.slot({
+      append: "sidebar.footer",
+      render: (input: { sessionID: string }) => {
+        const where = createMemo(() => {
+          try {
+            return sessionLocation(input.sessionID)
+          } catch {
+            return undefined
+          }
+        })
+        const repo = () => {
+          const w = where()
+          if (!w || !w.project || w.directory === w.project) return undefined
+          const path = ctx.ui.format?.path?.(w.project) ?? w.project
+          // Trim from the left so the repo's own name stays visible.
+          const room = 38 - "⎇ worktree of ".length
+          return "⎇ worktree of " + (path.length <= room ? path : "…" + path.slice(path.length - room + 1))
+        }
+        return (
+          <Show when={repo()}>
+            <text fg={c.muted()}>{repo()}</text>
+          </Show>
         )
       },
     })
