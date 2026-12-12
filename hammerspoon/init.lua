@@ -77,6 +77,9 @@ hs.hotkey.bind(COC, "K", function()
 end)
 hs.shutdownCallback = function() keycount.save() end
 
+-- opencode sessions in the menu bar: waiting for you, working, today's tokens.
+opencodeStatus = require("opencode")
+
 -- COC+R reloads this file after you edit it.
 hs.hotkey.bind(COC, "R", hs.reload)
 

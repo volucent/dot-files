@@ -70,10 +70,14 @@ link zed/themes/umber.json ~/.config/zed/themes/umber.json
 # opencode (UI settings + theme; opencode.jsonc stays local)
 link opencode/cli.json ~/.config/opencode/cli.json
 link opencode/themes/slate.json ~/.config/opencode/themes/slate.json
+link opencode/plugins/workbench ~/.config/opencode/plugins/workbench
+link opencode/commands/allow-suggest.md ~/.config/opencode/commands/allow-suggest.md
+link opencode/scripts/allow-suggest.py ~/.config/opencode/scripts/allow-suggest.py
 
 # Hammerspoon (files only, so ~/.hammerspoon/keycounts.json stays out of the repo)
 link hammerspoon/init.lua ~/.hammerspoon/init.lua
 link hammerspoon/keycount.lua ~/.hammerspoon/keycount.lua
+link hammerspoon/opencode.lua ~/.hammerspoon/opencode.lua
 
 # Zsh (work config; source from your personal ~/.zshrc)
 link .zshrc-trend-mac ~/.zshrc-trend

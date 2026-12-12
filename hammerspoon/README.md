@@ -1,6 +1,13 @@
 # Hammerspoon
 
-App hotkeys and a key-usage counter. `install-mac.sh` links `init.lua` and `keycount.lua` into `~/.hammerspoon/`.
+App hotkeys, a key-usage counter and opencode status in the menu bar. `install-mac.sh` links `init.lua`, `keycount.lua` and `opencode.lua` into `~/.hammerspoon/`.
+
+## opencode menu bar
+
+`opencode.lua` shows `! N` (red) for sessions waiting for you, `● N` for sessions working, and `◇` when nothing runs. Click it for the list, today's tokens and a shortcut to Ghostty. It notifies when a session starts waiting and when a top-level session finishes.
+
+- Working sessions and usage come from opencode's database, read-only.
+- "Waiting for you" comes from status files the opencode `workbench` plugin writes per open window (`~/.local/state/opencode-workbench/`), since the database doesn't record it.
 
 ## COC
 
