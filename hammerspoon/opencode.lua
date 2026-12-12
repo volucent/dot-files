@@ -47,8 +47,11 @@ local function readWaiting()
   if not hs.fs.attributes(STATUS_DIR) then return waiting end
   for file in hs.fs.dir(STATUS_DIR) do
     if file:match("%.json$") then
-      local status = hs.json.read(STATUS_DIR .. "/" .. file)
-      if status and (nowMs() - (status.updated or 0)) < STALE_MS then
+      local path = STATUS_DIR .. "/" .. file
+      local status = hs.json.read(path)
+      local age = nowMs() - ((status and status.updated) or 0)
+      if age > 3600 * 1000 then os.remove(path) end -- left by a window that was killed
+      if status and age < STALE_MS then
         for _, tab in ipairs(status.tabs or {}) do
           if tab.attention then waiting[tab.id] = tab.title or tab.id end
         end

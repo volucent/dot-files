@@ -59,9 +59,11 @@ function poll<T>(read: () => T, ms = REFRESH_MS): () => { value?: T; error?: str
 
 type Row =
   | { kind: "group"; label: string }
-  | { kind: "session"; id: string; title: string; depth: number; busy: boolean; more?: number }
+  | { kind: "session"; id: string; title: string; depth: number; busy: boolean }
 
-function buildRows(sessions: SessionRow[], currentRoot?: string): Row[] {
+// Subsessions are hidden unless they wait for your input (a permission or a
+// question), or lead to one that does. Roots always show.
+function buildRows(sessions: SessionRow[], currentRoot: string, waiting: Set<string>): Row[] {
   const byParent = new Map<string, SessionRow[]>()
   const groups = new Map<string, SessionRow[]>()
   for (const s of sessions) {
@@ -75,14 +77,11 @@ function buildRows(sessions: SessionRow[], currentRoot?: string): Row[] {
       groups.set(s.directory, list)
     }
   }
+  const needsYou = (s: SessionRow): boolean => waiting.has(s.id) || (byParent.get(s.id) ?? []).some(needsYou)
   const rows: Row[] = []
   const add = (s: SessionRow, depth: number) => {
     rows.push({ kind: "session", id: s.id, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy })
-    const kids = byParent.get(s.id) ?? []
-    // Busy subsessions first, then the most recent few.
-    const shown = [...kids].sort((a, b) => Number(b.busy) - Number(a.busy) || b.updated - a.updated).slice(0, 3)
-    for (const k of shown) if (depth < 2) add(k, depth + 1)
-    if (kids.length > shown.length) rows.push({ kind: "session", id: "", title: `${kids.length - shown.length} more`, depth: depth + 1, busy: false, more: kids.length - shown.length })
+    for (const k of byParent.get(s.id) ?? []) if (needsYou(k)) add(k, depth + 1)
   }
   // The current session's project goes first, with the current session in it.
   const currentDir = sessions.find((s) => s.id === currentRoot)?.directory
@@ -90,8 +89,7 @@ function buildRows(sessions: SessionRow[], currentRoot?: string): Row[] {
   for (const [dir, roots] of ordered) {
     rows.push({ kind: "group", label: basename(dir) || dir })
     const shown = roots.slice(0, 6)
-    const pinned = roots.find((r) => r.id === currentRoot)
-    if (pinned && !shown.includes(pinned)) shown.push(pinned)
+    for (const r of roots) if (!shown.includes(r) && (r.id === currentRoot || needsYou(r))) shown.push(r)
     for (const r of shown) add(r, 0)
   }
   return rows
@@ -129,6 +127,28 @@ export default Plugin.define({
       }
     }
 
+    // Sessions waiting for your input: pending permission requests and
+    // questions, from opencode's live store and its server, plus tabs flagged
+    // for attention. Not in the database, so it comes from here.
+    const [waiting, setWaiting] = createSignal(new Set<string>())
+    const titles = new Map<string, string>()
+    const idsOf = (res: any): string[] =>
+      (res?.data ?? []).map((r: any) => r?.sessionID ?? r?.session_id ?? r?.session?.id).filter(Boolean)
+    const refreshWaiting = async () => {
+      const ids = new Set<string>()
+      const add = (list: unknown) => Array.isArray(list) && list.forEach((id) => typeof id === "string" && ids.add(id))
+      try { add(ctx.data.session.permission.sessions()) } catch {}
+      try { add(ctx.data.session.form.sessions()) } catch {}
+      add(tabs().filter((t) => t.attention).map((t) => t.sessionID))
+      for (const call of [() => ctx.client.permission.request.list({}), () => ctx.client.form.list({})]) {
+        try { add(idsOf(await call())) } catch {}
+      }
+      const prev = waiting()
+      if (ids.size !== prev.size || [...ids].some((id) => !prev.has(id))) setWaiting(ids)
+    }
+    refreshWaiting()
+    const waitingTimer = setInterval(refreshWaiting, 2000)
+
     // ---- Left panel ---------------------------------------------------------
     ctx.ui.slot({
       append: "app",
@@ -148,10 +168,13 @@ export default Plugin.define({
             return id
           }
         }
-        const tree = poll(() => buildRows(sessionTree(ROOT_LIMIT, currentRoot()), currentRoot()))
+        const tree = poll(() => {
+          const sessions = sessionTree(ROOT_LIMIT, currentRoot())
+          for (const s of sessions) if (s.title) titles.set(s.id, s.title)
+          return buildRows(sessions, currentRoot(), waiting())
+        })
         const width = () => Math.max(0, box().x - 1)
         const height = () => Math.max(1, (ctx.renderer?.height ?? 40) - 1)
-        const attention = () => new Set(tabs().filter((t) => t.attention).map((t) => t.sessionID))
         const rows = () => (tree().value ?? []).slice(0, height() - 2)
         return (
           <box position="absolute" left={0} top={0} width={1} height={1} ref={(el: any) => (anchor = el)}>
@@ -176,9 +199,9 @@ export default Plugin.define({
                     if (row.kind === "group") return <text fg={c.accent()}>{cut("▾ " + row.label, width() - 2)}</text>
                     const indent = "  ".repeat(row.depth + 1)
                     const current = () => row.id === currentSession()
-                    const waiting = () => attention().has(row.id)
-                    const mark = () => (waiting() ? "! " : row.busy ? "● " : row.depth ? "└ " : "· ")
-                    const fg = () => (waiting() ? c.attention() : row.busy ? c.busy() : current() ? c.text() : row.more ? c.faint() : c.muted())
+                    const needsInput = () => waiting().has(row.id)
+                    const mark = () => (needsInput() ? "! " : row.busy ? "● " : row.depth ? "└ " : "· ")
+                    const fg = () => (needsInput() ? c.attention() : row.busy ? c.busy() : current() ? c.text() : c.muted())
                     return (
                       <box
                         height={1}
@@ -250,7 +273,9 @@ export default Plugin.define({
     const writeStatus = () => {
       try {
         mkdirSync(STATUS_DIR, { recursive: true })
-        const list = tabs().map((t) => ({ id: t.sessionID, title: t.title, busy: Boolean(t.busy), attention: Boolean(t.attention), active: Boolean(t.active) }))
+        const wait = waiting()
+        const list = tabs().map((t) => ({ id: t.sessionID, title: t.title, busy: Boolean(t.busy), attention: Boolean(t.attention) || wait.has(t.sessionID), active: Boolean(t.active) }))
+        for (const id of wait) if (!list.some((t) => t.id === id)) list.push({ id, title: titles.get(id) ?? id, busy: false, attention: true, active: false })
         writeFileSync(file, JSON.stringify({ pid: process.pid, updated: Date.now(), tabs: list }))
       } catch {}
     }
@@ -259,6 +284,7 @@ export default Plugin.define({
     const stopListen = ctx.data.listen?.(() => writeStatus())
     return () => {
       clearInterval(statusTimer)
+      clearInterval(waitingTimer)
       if (typeof stopListen === "function") stopListen()
       rmSync(file, { force: true })
     }
