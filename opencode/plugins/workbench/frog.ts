@@ -46,6 +46,28 @@ export const FROG_FRAMES = {
     "LLLLLLLLLLLLLLLLLLLLLLGGGGGGd.",
     "LLLLLLLLLLLLLLLLLLLLLLLGGGGGd."
   ],
+  "bothShut": [
+    "..............................",
+    "....................GGGd......",
+    "........LLL.......GGGGGGd.....",
+    "......LLLLLLL....GGGGGGGGd....",
+    "......LLLLLLL....GGGGGGGGGd...",
+    ".....LLLLLLLLL...GGGGGGGGGd...",
+    ".....LLLLLLLLL...dddddddddd...",
+    ".....dddddddddGLGdddddddddd...",
+    ".....LLLLLLLLLGLGGGGGGGGGd....",
+    "......LLLLLLLLLLLGGGGGGGGd....",
+    ".....LLLLLLLLLLLLGGGGGGGGd....",
+    "...LLLLLLLLLLLLLLLGGGGGGGGGd..",
+    "...LLLLLLLLLLLLLLLLGGGGnGnGd..",
+    "..LLLLLLLLLLLLLLLLLGGGGGGGdGd.",
+    "LLLLLLLLLLLLLLLLLLLLGGGGGdGGd.",
+    "LLLLLLLLLddddddddddddddddGGGGd",
+    "LLLLLLLLLLLLLLLLLLLLLGGGGGGGGd",
+    "LLLLLLLLLLLLLLLLLLLLLLGGGGGGGd",
+    "LLLLLLLLLLLLLLLLLLLLLLGGGGGGd.",
+    "LLLLLLLLLLLLLLLLLLLLLLLGGGGGd."
+  ],
   "rightShut": [
     "..............................",
     "....................GGGd......",
