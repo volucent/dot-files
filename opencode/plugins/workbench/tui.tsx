@@ -248,7 +248,13 @@ export default Plugin.define({
                     const mark = () => (needsInput() ? "! " : row.busy ? "● " : row.depth ? "└ " : "· ")
                     const isArmed = () => armed() === row.id
                     const fg = () => (isArmed() || needsInput() ? c.attention() : row.busy ? c.busy() : current() ? c.text() : c.muted())
-                    const button = () => (isArmed() ? " del?" : hovered() === row.id ? " ×" : "")
+                    // The delete button sits at the row's left edge, over the
+                    // indent: "×" on hover, "del?" once armed.
+                    const button = () => (isArmed() ? "del? " : hovered() === row.id ? "× " : "")
+                    const lead = () => {
+                      const full = indent + mark()
+                      return button() ? full.slice(Math.min(button().length, full.length - 2)) : full
+                    }
                     // opentui delivers the click to the row, not to the button
                     // inside it, so the row checks whether it landed on the button.
                     let rowEl: any
@@ -261,8 +267,8 @@ export default Plugin.define({
                         onMouseOut={() => hovered() === row.id && setHovered("")}
                         onMouseDown={(e: any) => {
                           if (!row.id) return
-                          const right = (rowEl?.x ?? 0) + (rowEl?.width ?? 0)
-                          if (button() && typeof e?.x === "number" && e.x >= right - button().trimStart().length - 1) {
+                          const left = rowEl?.x ?? 0
+                          if (button() && typeof e?.x === "number" && e.x < left + button().length) {
                             deleteSession(row.id, row.title, tree.refresh)
                             return
                           }
@@ -271,17 +277,17 @@ export default Plugin.define({
                         }}
                       >
                         <box flexDirection="row" height={1} flexGrow={1}>
-                          <text fg={fg()}>{indent + mark()}</text>
+                          <Show when={button()}>
+                            <text fg={c.attention()}>{button()}</text>
+                          </Show>
+                          <text fg={fg()}>{lead()}</text>
                           <text fg={row.model ? (PROVIDER_COLOR[row.model.provider] ?? OTHER_PROVIDER) : c.faint()}>
                             {(row.model?.tag ?? "").padEnd(3) + " "}
                           </text>
                           <text fg={fg()} attributes={current() ? 1 : 0}>
-                            {cut(row.title, width() - 2 - indent.length - 2 - 4 - button().length)}
+                            {cut(row.title, width() - 2 - (button().length + lead().length) - 4)}
                           </text>
                         </box>
-                        <Show when={button()}>
-                          <text fg={c.attention()}>{button()}</text>
-                        </Show>
                       </box>
                     )
                   }}
