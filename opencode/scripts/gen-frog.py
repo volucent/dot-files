@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate the workbench plugin's frog/lizard head as pixel art (frog.ts).
 
-Shapes, not hand-placed pixels: an oval head, round eyes with pupils looking
-forward-right, nostrils and a smile. Four frames: eyes open, left eye shut,
+Shapes, not hand-placed pixels: an oval head, round eyes with the left pupil
+looking left and the right one right, nostrils and a smile. Four frames: eyes open, left eye shut,
 both shut, right eye shut. The plugin draws two pixel rows per line with half blocks.
 
 Usage: gen-frog.py            write opencode/plugins/workbench/frog.ts
@@ -21,8 +21,9 @@ def frame(left_closed=False, right_closed=False):
                 lit = (x - 0.6*y) < 11
                 g[y][x] = "L" if lit else "G"
     # eyes: sockets, whites, pupils
-    eyes = [(9.5, 6.6, 4.5, left_closed), (21.8, 6.2, 5.1, right_closed)]
-    for cx, cy, r, closed in eyes:
+    # (centre x, centre y, radius, pupil x offset, shut)
+    eyes = [(9.5, 6.6, 4.5, -0.9, left_closed), (21.8, 6.2, 5.1, 1.4, right_closed)]
+    for cx, cy, r, px, closed in eyes:
         for y in range(H):
             for x in range(W):
                 d = math.hypot(x+.5-cx, y+.5-cy)
@@ -33,17 +34,18 @@ def frame(left_closed=False, right_closed=False):
                         if abs(y+.5 - (cy+0.8)) < 0.6: g[y][x] = "d"
                     else:
                         g[y][x] = "W"
-                        if math.hypot(x+.5-(cx+1.4), y+.5-(cy+0.6)) <= r*0.5: g[y][x] = "P"
+                        if math.hypot(x+.5-(cx+px), y+.5-(cy+0.6)) <= r*0.5: g[y][x] = "P"
         if not closed:
-            g[int(cy+0.6 - r*0.2)][int(cx+1.4 - r*0.2)] = "W"  # glint
+            g[int(cy+0.6 - r*0.2)][int(cx+px - r*0.2)] = "W"  # glint
     # nostrils
     for x, y in ((23, 12), (25, 12)): g[y][x] = "n"
     # shade the lower-right edge
     for y in range(H):
         for x in range(W):
             if g[y][x] in "LG" and (x+1 >= W or g[y][x+1] == ".") and x > 15: g[y][x] = "d"
-    # smile: a long line that turns up at the right end
-    for x in range(9, 25): g[15][x] = "d"
+    # smile: a shallow curve, lowest in the middle, up at both corners and
+    # more at the right one, which faces the viewer
+    for x in range(9, 25): g[16 if 11 <= x <= 22 else 15][x] = "d"
     for x, y in ((25, 14), (26, 13)): g[y][x] = "d"
     return ["".join(r) for r in g]
 
