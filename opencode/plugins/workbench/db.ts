@@ -150,6 +150,18 @@ export function sessionLocation(id: string): { directory: string; project: strin
     .get(id) as any
 }
 
+// The project of the session worked in most recently (roots and children
+// alike), for "new session" when no session is open.
+export function lastProject(): string | undefined {
+  const row = open()
+    .query(
+      `select ${PROJECT_DIR} as project from session_v2 s left join project p on p.id = s.project_id
+       where s.time_archived is null order by s.time_updated desc limit 1`,
+    )
+    .get() as { project?: string } | null
+  return row?.project ?? undefined
+}
+
 // Slash commands the user has typed (e.g. /grill-me-with-docs), most used
 // first, from both message tables (opencode keeps older sessions in
 // message/part and newer ones in session_message). Paths like /Users/… are

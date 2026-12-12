@@ -12,6 +12,10 @@
 // - New sessions start in a fresh git worktree by default (Ctrl+X N, which ⌘N
 //   sends). Opt the next one out in the right panel; set a project's default
 //   on its page. Sessions are grouped by project, worktrees included (⎇).
+// - The repo a new session goes to follows what you are looking at, not where
+//   opencode was started: the open session's project, the open project page,
+//   or else the project you worked in last. The right panel names it, the left
+//   panel highlights its group, and "+" on any group starts a session there.
 // - Right: the keys for common actions and the slash commands you use most,
 //   then usage for the session tree, today and the last 7 days, under
 //   opencode's own Context section. The session title at the top of that
@@ -21,14 +25,14 @@
 // - Status file for the Hammerspoon menu bar (see hammerspoon/opencode.lua).
 import { Plugin } from "@opencode/plugin/tui"
 import { useKeyboard } from "@opentui/solid"
-import { createSignal, For, Show, onCleanup } from "solid-js"
+import { createMemo, createSignal, For, Show, onCleanup } from "solid-js"
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { modelTag, type ModelTag } from "./model"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadSettings, saveSettings, type Settings } from "./settings"
-import { sessionTree, projectSessions, sessionLocation, usageOfTree, usageSince, modelsSince, slashCommands, type SessionRow, type Usage } from "./db"
+import { sessionTree, projectSessions, sessionLocation, usageOfTree, usageSince, modelsSince, slashCommands, lastProject, type SessionRow, type Usage } from "./db"
 
 const REFRESH_MS = 3000
 const ROOT_LIMIT = 40
@@ -341,16 +345,20 @@ export default Plugin.define({
       const r = ctx.ui.router.current()
       if (r?.type === "session") return sessionLocation(r.sessionID)?.project
       if (r?.type === "plugin" && r.name === PAGE) return r.data?.directory
-      return ctx.data.location.default()?.directory
+      try {
+        return lastProject() ?? ctx.data.location.default()?.directory
+      } catch {
+        return ctx.data.location.default()?.directory
+      }
     }
     const worktreeForNext = (project = currentProject()) => nextWorktree() ?? (project ? projectUsesWorktree(project) : true)
     const toast = (message: string, variant?: string) => ctx.ui.toast?.show?.({ message, ...(variant ? { variant } : {}) })
     let creating = false
-    const newSession = async () => {
+    const newSession = async (target?: string) => {
       if (creating) return
       creating = true
       try {
-        const start = currentProject() ?? ctx.data.location.default()?.directory
+        const start = target ?? currentProject() ?? ctx.data.location.default()?.directory
         const info = await ctx.client.location.get({ location: { directory: start } })
         const project = info?.project?.directory && info.project.directory !== "/" ? info.project.directory : start
         const useWorktree = worktreeForNext(project) && info?.project?.id && info.project.id !== "global"
@@ -454,6 +462,8 @@ export default Plugin.define({
         return buildRows(sessions, currentRoot(), waiting())
       })
       const rows = () => (tree().value ?? []).slice(0, props.height() - 2)
+      // The project a new session would go to right now (see currentProject).
+      const target = createMemo(() => currentProject())
       return (
         <box flexDirection="column">
           <text fg={c.muted()}>{cut("Sessions", width() - 2)}</text>
@@ -464,11 +474,28 @@ export default Plugin.define({
             {(row) => {
               if (row.kind === "group") {
                 const active = () => pageDir() === row.dir
+                // Where ⌘N goes: this group's name is bright and bold.
+                const isTarget = () => target() === row.dir
+                // "+" at the right end starts a session in this project; the
+                // click lands on the row, so it checks the x position.
+                let groupEl: any
+                const plusAt = () => (groupEl?.x ?? 0) + width() - 3
                 return (
-                  <box height={1} onMouseDown={() => openProject(row.dir)}>
-                    <text fg={active() ? c.text() : c.accent()} attributes={active() ? 1 : 0}>
-                      {cut((active() ? "▸ " : "▾ ") + row.label, width() - 2)}
+                  <box
+                    ref={(el: any) => (groupEl = el)}
+                    height={1}
+                    flexDirection="row"
+                    onMouseOver={() => setHovered("group:" + row.dir)}
+                    onMouseOut={() => hovered() === "group:" + row.dir && setHovered("")}
+                    onMouseDown={(e: any) => {
+                      if (typeof e?.x === "number" && e.x >= plusAt() - 1) void newSession(row.dir)
+                      else openProject(row.dir)
+                    }}
+                  >
+                    <text fg={active() || isTarget() ? c.text() : c.accent()} attributes={active() || isTarget() ? 1 : 0}>
+                      {cut((active() ? "▸ " : "▾ ") + row.label, width() - 5).padEnd(width() - 4)}
                     </text>
+                    <text fg={hovered() === "group:" + row.dir ? c.text() : c.faint()}>+</text>
                   </box>
                 )
               }
@@ -810,9 +837,10 @@ export default Plugin.define({
             <text fg={c.muted()}>
               {"This session  " + (inWorktree() ? "⎇ " + basename(here().value!.directory) : "main checkout")}
             </text>
+            <text fg={c.muted()}>{"New session → " + (project() ? basename(project()!) : "?")}</text>
             <box height={1} onMouseDown={() => setNextWorktree(!next())}>
               <text fg={overridden() ? c.busy() : c.muted()}>
-                {`New session   ${next() ? "[x]" : "[ ]"} worktree${overridden() ? "  (once)" : ""}`}
+                {`              ${next() ? "[x]" : "[ ]"} worktree${overridden() ? "  (once)" : ""}`}
               </text>
             </box>
             <text> </text>
