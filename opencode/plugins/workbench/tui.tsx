@@ -9,6 +9,9 @@
 //   picked up; when the column is hidden (home screen) the panel hides too.
 // - Click a project in the left panel to open a page listing all of its
 //   sessions (scroll, ↑↓/jk, enter to open, esc to go back).
+// - New sessions start in a fresh git worktree by default (Ctrl+X N, which ⌘N
+//   sends). Opt the next one out in the right panel; set a project's default
+//   on its page. Sessions are grouped by project, worktrees included (⎇).
 // - Right: usage for the session tree, today and the last 7 days, in the
 //   sidebar under opencode's own Context section.
 // - Status file for the Hammerspoon menu bar (see hammerspoon/opencode.lua).
@@ -19,7 +22,8 @@ import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { modelTag, type ModelTag } from "./model"
-import { sessionTree, projectSessions, usageOfTree, usageSince, modelsSince, type SessionRow, type Usage } from "./db"
+import { loadSettings, saveSettings, type Settings } from "./settings"
+import { sessionTree, projectSessions, sessionLocation, usageOfTree, usageSince, modelsSince, type SessionRow, type Usage } from "./db"
 
 const REFRESH_MS = 3000
 const ROOT_LIMIT = 40
@@ -89,7 +93,7 @@ function poll<T>(read: () => T, ms = REFRESH_MS): (() => { value?: T; error?: st
 
 type Row =
   | { kind: "group"; label: string; dir: string }
-  | { kind: "session"; id: string; title: string; depth: number; busy: boolean; model?: ModelTag }
+  | { kind: "session"; id: string; title: string; depth: number; busy: boolean; model?: ModelTag; worktree: boolean }
 
 // Subsessions are hidden unless they wait for your input (a permission or a
 // question), or lead to one that does. Roots always show.
@@ -102,19 +106,19 @@ function buildRows(sessions: SessionRow[], currentRoot: string, waiting: Set<str
       list.push(s)
       byParent.set(s.parentID, list)
     } else {
-      const list = groups.get(s.directory) ?? []
+      const list = groups.get(s.project) ?? []
       list.push(s)
-      groups.set(s.directory, list)
+      groups.set(s.project, list)
     }
   }
   const needsYou = (s: SessionRow): boolean => waiting.has(s.id) || (byParent.get(s.id) ?? []).some(needsYou)
   const rows: Row[] = []
   const add = (s: SessionRow, depth: number) => {
-    rows.push({ kind: "session", id: s.id, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, model: modelTag(s.modelID, s.providerID) })
+    rows.push({ kind: "session", id: s.id, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, model: modelTag(s.modelID, s.providerID), worktree: s.directory !== s.project })
     for (const k of byParent.get(s.id) ?? []) if (needsYou(k)) add(k, depth + 1)
   }
   // The current session's project goes first, with the current session in it.
-  const currentDir = sessions.find((s) => s.id === currentRoot)?.directory
+  const currentDir = sessions.find((s) => s.id === currentRoot)?.project
   const ordered = [...groups].sort(([a], [b]) => Number(b === currentDir) - Number(a === currentDir))
   for (const [dir, roots] of ordered) {
     rows.push({ kind: "group", label: basename(dir) || dir, dir })
@@ -221,6 +225,68 @@ export default Plugin.define({
       after()
     }
 
+    // ---- New session, in a worktree unless opted out ------------------------
+    // New sessions in a project use a worktree unless the project opted out.
+    const [settings, setSettings] = createSignal<Settings>(loadSettings())
+    const projectUsesWorktree = (project: string) => settings().projects[project]?.worktree ?? true
+    const setProjectUsesWorktree = (project: string, value: boolean) => {
+      const next = { ...settings(), projects: { ...settings().projects, [project]: { ...settings().projects[project], worktree: value } } }
+      setSettings(next)
+      saveSettings(next)
+    }
+    // nextWorktree overrides the project default for the next new session only.
+    const [nextWorktree, setNextWorktree] = createSignal<boolean | undefined>(undefined)
+    const currentProject = (): string | undefined => {
+      const r = ctx.ui.router.current()
+      if (r?.type === "session") return sessionLocation(r.sessionID)?.project
+      if (r?.type === "plugin" && r.name === PAGE) return r.data?.directory
+      return ctx.data.location.default()?.directory
+    }
+    const worktreeForNext = (project = currentProject()) => nextWorktree() ?? (project ? projectUsesWorktree(project) : true)
+    const toast = (message: string, variant?: string) => ctx.ui.toast?.show?.({ message, ...(variant ? { variant } : {}) })
+    let creating = false
+    const newSession = async () => {
+      if (creating) return
+      creating = true
+      try {
+        const start = currentProject() ?? ctx.data.location.default()?.directory
+        const info = await ctx.client.location.get({ location: { directory: start } })
+        const project = info?.project?.directory && info.project.directory !== "/" ? info.project.directory : start
+        const useWorktree = worktreeForNext(project) && info?.project?.id && info.project.id !== "global"
+        setNextWorktree(undefined)
+        let directory = project
+        if (useWorktree) {
+          toast("Creating worktree…")
+          try {
+            const wt = await ctx.client.worktree.create({ projectID: info.project.id })
+            directory = wt?.directory ?? project
+          } catch (e: any) {
+            toast(`No worktree (${e?.message ?? e}); starting in ${basename(project)}`, "warning")
+          }
+        }
+        const session = await ctx.client.session.create({ location: { directory } })
+        ctx.ui.router.navigate({ type: "session", sessionID: session.id })
+        if (directory !== project) toast(`New session in worktree ${basename(directory)}`)
+      } catch (e: any) {
+        toast(`Failed to create session: ${e?.message ?? e}`, "error")
+      } finally {
+        creating = false
+      }
+    }
+    const stopCommands = ctx.keymap.layer(() => ({
+      mode: "global",
+      commands: [
+        {
+          id: "workbench.session.new",
+          title: "New session (worktree unless opted out)",
+          group: "Session",
+          palette: true,
+          bind: "<leader>n",
+          run: () => void newSession(),
+        },
+      ],
+    }))
+
     // ---- Session tree (left panel, also drawn on the project page) ----------
     const SessionTree = (props: { width: () => number; height: () => number }) => {
       const width = props.width
@@ -260,7 +326,7 @@ export default Plugin.define({
               const indent = "  ".repeat(row.depth + 1)
               const current = () => row.id === currentSession()
               const needsInput = () => waiting().has(row.id)
-              const mark = () => (needsInput() ? "! " : row.busy ? "● " : row.depth ? "└ " : "· ")
+              const mark = () => (needsInput() ? "! " : row.busy ? "● " : row.depth ? "└ " : row.worktree ? "⎇ " : "· ")
               const isArmed = () => armed() === row.id
               const fg = () => (isArmed() || needsInput() ? c.attention() : row.busy ? c.busy() : current() ? c.text() : c.muted())
               // The delete button sits at the row's left edge, over the
@@ -427,6 +493,11 @@ export default Plugin.define({
               <text fg={c.faint()}>
                 {cut(`${directory().replace(homedir(), "~")} · ${sessions().length} sessions`, midW())}
               </text>
+              <box height={1} onMouseDown={() => setProjectUsesWorktree(directory(), !projectUsesWorktree(directory()))}>
+                <text fg={c.muted()}>
+                  {cut(`${projectUsesWorktree(directory()) ? "[x]" : "[ ]"} New sessions start in a worktree (click to change)`, midW())}
+                </text>
+              </box>
               <Show when={list().error}>
                 <text fg={c.attention()}>{cut("db: " + list().error, midW())}</text>
               </Show>
@@ -440,7 +511,7 @@ export default Plugin.define({
                     const isArmed = () => armed() === s()?.id
                     const button = () => (isArmed() ? "del? " : hovered() === "page:" + s()?.id ? "× " : "")
                     const needsInput = () => waiting().has(s()?.id)
-                    const mark = () => (needsInput() ? "! " : s()?.busy ? "● " : "  ")
+                    const mark = () => (needsInput() ? "! " : s()?.busy ? "● " : s() && s()!.directory !== directory() ? "⎇ " : "  ")
                     const fg = () => (isArmed() || needsInput() ? c.attention() : s()?.busy ? c.busy() : selected() ? c.text() : c.muted())
                     const tag = () => modelTag(s()?.modelID, s()?.providerID)
                     let rowEl: any
@@ -505,8 +576,25 @@ export default Plugin.define({
         }))
         const line = (label: string, u: Usage | undefined, extra = "") =>
           u ? `${label.padEnd(9)}${fmt(u.input + u.output).padStart(6)} tok${u.cost > 0 ? `  $${u.cost.toFixed(2)}` : ""}${extra}` : label
+        const here = poll(() => sessionLocation(root()))
+        const project = () => here().value?.project
+        const inWorktree = () => here().value && here().value!.directory !== here().value!.project
+        const next = () => worktreeForNext(project())
+        const overridden = () => nextWorktree() !== undefined && project() && nextWorktree() !== projectUsesWorktree(project()!)
         return (
           <box flexDirection="column">
+            <text fg={c.text()} attributes={1}>
+              Worktree
+            </text>
+            <text fg={c.muted()}>
+              {"This session  " + (inWorktree() ? "⎇ " + basename(here().value!.directory) : "main checkout")}
+            </text>
+            <box height={1} onMouseDown={() => setNextWorktree(!next())}>
+              <text fg={overridden() ? c.busy() : c.muted()}>
+                {`New session   ${next() ? "[x]" : "[ ]"} worktree${overridden() ? "  (once)" : ""}`}
+              </text>
+            </box>
+            <text> </text>
             <text fg={c.text()} attributes={1}>
               Usage
             </text>
@@ -549,6 +637,7 @@ export default Plugin.define({
       clearInterval(statusTimer)
       clearInterval(waitingTimer)
       if (typeof stopRoute === "function") stopRoute()
+      if (typeof stopCommands === "function") stopCommands()
       clearTimeout(disarm)
       if (typeof stopListen === "function") stopListen()
       rmSync(file, { force: true })

@@ -46,7 +46,7 @@ local function readWaiting()
   local waiting = {}
   if not hs.fs.attributes(STATUS_DIR) then return waiting end
   for file in hs.fs.dir(STATUS_DIR) do
-    if file:match("%.json$") then
+    if file:match("^%d+%.json$") then -- one per opencode window, named by its pid
       local path = STATUS_DIR .. "/" .. file
       local status = hs.json.read(path)
       local age = nowMs() - ((status and status.updated) or 0)

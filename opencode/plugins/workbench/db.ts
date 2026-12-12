@@ -15,10 +15,15 @@ function open(): Database {
   return db
 }
 
+// A session's project folder: the main checkout for git projects (so worktree
+// sessions group with their project), else the session's own folder.
+const PROJECT_DIR = `case when p.vcs = 'git' and p.worktree <> '/' then p.worktree else s.directory end`
+
 export type SessionRow = {
   id: string
   parentID: string | null
   directory: string
+  project: string
   title: string | null
   updated: number
   busy: boolean
@@ -39,13 +44,13 @@ export function sessionTree(rootLimit: number, pinnedRoot = ""): SessionRow[] {
          )
          union select ?2
        )
-       select id, parent_id as parentID, directory, title, time_updated as updated,
-              coalesce(time_busy, 0) > coalesce(time_idle, 0) as busy,
-              json_extract(model, '$.id') as modelID, json_extract(model, '$.providerID') as providerID
-       from session_v2
-       where time_archived is null
-         and (id in (select id from roots) or parent_id in (select id from roots))
-       order by time_updated desc`,
+       select s.id, s.parent_id as parentID, s.directory, ${PROJECT_DIR} as project, s.title,
+              s.time_updated as updated, coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) as busy,
+              json_extract(s.model, '$.id') as modelID, json_extract(s.model, '$.providerID') as providerID
+       from session_v2 s left join project p on p.id = s.project_id
+       where s.time_archived is null
+         and (s.id in (select id from roots) or s.parent_id in (select id from roots))
+       order by s.time_updated desc`,
     )
     .all(rootLimit, pinnedRoot) as any[]
   return rows.map((r) => ({ ...r, busy: Boolean(r.busy) }))
@@ -107,6 +112,7 @@ export function modelsSince(sinceMs: number): Array<{ model: string; tokens: num
 
 export type ProjectSession = {
   id: string
+  directory: string
   title: string | null
   created: number
   updated: number
@@ -117,19 +123,29 @@ export type ProjectSession = {
   tokens: number
 }
 
-// Every top-level session in one project directory, newest first.
+// Every top-level session in one project (its worktrees included), newest first.
 export function projectSessions(directory: string): ProjectSession[] {
   const rows = open()
     .query(
-      `select s.id, s.title, s.time_created as created, s.time_updated as updated,
+      `select s.id, s.directory, s.title, s.time_created as created, s.time_updated as updated,
               coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) as busy,
               json_extract(s.model, '$.id') as modelID, json_extract(s.model, '$.providerID') as providerID,
               (select count(*) from session_v2 c where c.parent_id = s.id and c.time_archived is null) as children,
               coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) as tokens
-       from session_v2 s
-       where s.directory = ?1 and s.parent_id is null and s.time_archived is null
+       from session_v2 s left join project p on p.id = s.project_id
+       where ${PROJECT_DIR} = ?1 and s.parent_id is null and s.time_archived is null
        order by s.time_updated desc`,
     )
     .all(directory) as any[]
   return rows.map((r) => ({ ...r, busy: Boolean(r.busy) }))
+}
+
+// One session's folder and its project's main folder.
+export function sessionLocation(id: string): { directory: string; project: string } | undefined {
+  return open()
+    .query(
+      `select s.directory, ${PROJECT_DIR} as project
+       from session_v2 s left join project p on p.id = s.project_id where s.id = ?1`,
+    )
+    .get(id) as any
 }

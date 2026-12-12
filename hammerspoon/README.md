@@ -15,7 +15,7 @@ Ghostty handles every ⌘ shortcut itself, so opencode never sees them. `opencod
 
 | Shortcut | In an opencode window |
 |---|---|
-| ⌘N | New opencode session (sends Ctrl+X N) instead of a new Ghostty window |
+| ⌘N | New opencode session (sends Ctrl+X N) instead of a new Ghostty window. The workbench plugin starts it in a git worktree unless you opted out. |
 
 Add more in `M.bindings`.
 
