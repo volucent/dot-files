@@ -1,5 +1,6 @@
 {
   "$schema": "https://opencode.ai/v2/cli.json",
-  "theme": { "name": "claude-desktop", "mode": "system" },
-  "session": { "sidebar": "hide", "markdown": "rendered" }
+  "theme": { "name": "slate", "mode": "dark" },
+  "session": { "sidebar": "auto", "markdown": "rendered", "tps": true },
+  "tabs": { "mode": "on", "layout": "vertical", "indicators": "status" }
 }
