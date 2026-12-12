@@ -19,6 +19,8 @@ import { sessionTree, usageOfTree, usageSince, modelsSince, type SessionRow, typ
 
 const REFRESH_MS = 3000
 const ROOT_LIMIT = 40
+// Last measured position of the tab column, kept across slot re-creation.
+let lastBox = { x: 0, y: 0 }
 const STATUS_DIR = join(homedir(), ".local/state/opencode-workbench")
 
 // Slate fallbacks (style/README.md) in case a theme token is missing.
@@ -153,12 +155,23 @@ export default Plugin.define({
     ctx.ui.slot({
       append: "app",
       render: () => {
-        const [box, setBox] = createSignal({ x: 0, y: 0 })
+        // opencode re-creates this slot on every navigation. Start from the last
+        // measured position so the panel doesn't vanish for a frame, and only
+        // hide it once the tab column has really gone (e.g. the home screen).
+        const [box, setBox] = createSignal(lastBox)
         let anchor: any
-        const measure = setInterval(() => {
-          if (anchor) setBox({ x: anchor.x ?? 0, y: anchor.y ?? 0 })
-        }, 250)
-        onCleanup(() => clearInterval(measure))
+        let zeroSince = 0
+        const measure = () => {
+          if (!anchor) return
+          const next = { x: anchor.x ?? 0, y: anchor.y ?? 0 }
+          if (next.x === 0 && box().x > 0) {
+            zeroSince ||= Date.now()
+            if (Date.now() - zeroSince < 400) return
+          } else zeroSince = 0
+          if (next.x !== box().x || next.y !== box().y) setBox((lastBox = next))
+        }
+        const measureTimer = setInterval(measure, 100)
+        onCleanup(() => clearInterval(measureTimer))
         const currentRoot = () => {
           const id = currentSession()
           if (!id) return ""
@@ -177,7 +190,7 @@ export default Plugin.define({
         const height = () => Math.max(1, (ctx.renderer?.height ?? 40) - 1)
         const rows = () => (tree().value ?? []).slice(0, height() - 2)
         return (
-          <box position="absolute" left={0} top={0} width={1} height={1} ref={(el: any) => (anchor = el)}>
+          <box position="absolute" left={0} top={0} width={1} height={1} ref={(el: any) => { anchor = el; setTimeout(measure, 0) }}>
             <Show when={width() >= 16}>
               <box
                 position="absolute"
