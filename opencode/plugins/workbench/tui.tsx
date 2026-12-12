@@ -7,16 +7,19 @@
 //   vertical tab column (cli.json: tabs.mode "on", tabs.layout "vertical"),
 //   which reserves the space. It measures that column, so width changes are
 //   picked up; when the column is hidden (home screen) the panel hides too.
+// - Click a project in the left panel to open a page listing all of its
+//   sessions (scroll, ↑↓/jk, enter to open, esc to go back).
 // - Right: usage for the session tree, today and the last 7 days, in the
 //   sidebar under opencode's own Context section.
 // - Status file for the Hammerspoon menu bar (see hammerspoon/opencode.lua).
 import { Plugin } from "@opencode/plugin/tui"
+import { useKeyboard } from "@opentui/solid"
 import { createSignal, For, Show, onCleanup } from "solid-js"
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { modelTag, type ModelTag } from "./model"
-import { sessionTree, usageOfTree, usageSince, modelsSince, type SessionRow, type Usage } from "./db"
+import { sessionTree, projectSessions, usageOfTree, usageSince, modelsSince, type SessionRow, type Usage } from "./db"
 
 const REFRESH_MS = 3000
 const ROOT_LIMIT = 40
@@ -24,12 +27,14 @@ const ROOT_LIMIT = 40
 let lastBox = { x: 0, y: 0 }
 const STATUS_DIR = join(homedir(), ".local/state/opencode-workbench")
 
-// Slate fallbacks (style/README.md) in case a theme token is missing.
+const PAGE = "project"
+
 // Model tag colour by provider (Slate palette).
 const PROVIDER_COLOR: Record<string, string> = { anthropic: "#c4a084", openai: "#8aaa96", meta: "#8a9cba", "meta-llama": "#8a9cba", google: "#84a8ae", vertex: "#84a8ae" }
 const OTHER_PROVIDER = "#a898b8"
 
-const FALLBACK = { text: "#b0ada8", muted: "#8f8d89", faint: "#6b7079", accent: "#c4a084", busy: "#bfad88", attention: "#b08080", bg: "#181b1f" }
+// Slate fallbacks (style/README.md) in case a theme token is missing.
+const FALLBACK = { text: "#b0ada8", muted: "#8f8d89", faint: "#6b7079", accent: "#c4a084", busy: "#bfad88", attention: "#b08080", bg: "#181b1f", selected: "#22272c" }
 
 function fmt(n: number): string {
   if (n >= 1e9) return (n / 1e9).toFixed(1) + "B"
@@ -41,6 +46,24 @@ function fmt(n: number): string {
 function cut(s: string, width: number): string {
   if (width <= 1) return ""
   return s.length <= width ? s : s.slice(0, width - 1) + "…"
+}
+
+function ago(ms: number): string {
+  const m = Math.max(0, Math.round((Date.now() - ms) / 60000))
+  if (m < 1) return "now"
+  if (m < 60) return `${m}m ago`
+  if (m < 48 * 60) return `${Math.round(m / 60)}h ago`
+  if (m < 60 * 24 * 60) return `${Math.round(m / 1440)}d ago`
+  return `${Math.round(m / 43200)}mo ago`
+}
+
+function bucket(ms: number): string {
+  const day = startOfDay()
+  if (ms >= day) return "Today"
+  if (ms >= day - 86400_000) return "Yesterday"
+  if (ms >= day - 6 * 86400_000) return "This week"
+  if (ms >= day - 29 * 86400_000) return "This month"
+  return "Older"
 }
 
 function startOfDay(): number {
@@ -65,7 +88,7 @@ function poll<T>(read: () => T, ms = REFRESH_MS): (() => { value?: T; error?: st
 }
 
 type Row =
-  | { kind: "group"; label: string }
+  | { kind: "group"; label: string; dir: string }
   | { kind: "session"; id: string; title: string; depth: number; busy: boolean; model?: ModelTag }
 
 // Subsessions are hidden unless they wait for your input (a permission or a
@@ -94,7 +117,7 @@ function buildRows(sessions: SessionRow[], currentRoot: string, waiting: Set<str
   const currentDir = sessions.find((s) => s.id === currentRoot)?.directory
   const ordered = [...groups].sort(([a], [b]) => Number(b === currentDir) - Number(a === currentDir))
   for (const [dir, roots] of ordered) {
-    rows.push({ kind: "group", label: basename(dir) || dir })
+    rows.push({ kind: "group", label: basename(dir) || dir, dir })
     const shown = roots.slice(0, 6)
     for (const r of roots) if (!shown.includes(r) && (r.id === currentRoot || needsYou(r))) shown.push(r)
     for (const r of shown) add(r, 0)
@@ -121,10 +144,25 @@ export default Plugin.define({
       busy: color((t) => t.text?.feedback?.warning?.base, FALLBACK.busy),
       attention: color((t) => t.text?.feedback?.error?.base, FALLBACK.attention),
       bg: color((t) => t.background?.raised?.base, FALLBACK.bg),
+      selected: color((t) => t.background?.element?.base, FALLBACK.selected),
     }
     const currentSession = () => {
       const r = ctx.ui.router.current()
       return r?.type === "session" ? (r.sessionID as string) : undefined
+    }
+    // The project page: which directory it shows, and how to open it.
+    const pageDir = (): string | undefined => {
+      const r = ctx.ui.router.current()
+      return r?.type === "plugin" && r.name === PAGE ? r.data?.directory : undefined
+    }
+    // Where Esc goes back to: a plain copy of the route (opencode's own route
+    // objects are live store values and don't survive being navigated to).
+    const plainRoute = (r: any): any =>
+      r?.type === "session" && typeof r.sessionID === "string" ? { type: "session", sessionID: r.sessionID } : { type: "home" }
+    const openProject = (directory: string) => {
+      const r = ctx.ui.router.current()
+      const backTo = r?.type === "plugin" ? r.data?.backTo : r?.type === "session" ? r.sessionID : undefined
+      ctx.ui.router.navigate({ type: "plugin", name: PAGE, data: { directory, ...(backTo ? { backTo: String(backTo) } : {}) } })
     }
     const tabs = (): any[] => {
       try {
@@ -183,6 +221,96 @@ export default Plugin.define({
       after()
     }
 
+    // ---- Session tree (left panel, also drawn on the project page) ----------
+    const SessionTree = (props: { width: () => number; height: () => number }) => {
+      const width = props.width
+      const currentRoot = () => {
+        const id = currentSession()
+        if (!id) return ""
+        try {
+          return ctx.data.session.root(id) ?? id
+        } catch {
+          return id
+        }
+      }
+      const tree = poll(() => {
+        const sessions = sessionTree(ROOT_LIMIT, currentRoot())
+        for (const s of sessions) if (s.title) titles.set(s.id, s.title)
+        return buildRows(sessions, currentRoot(), waiting())
+      })
+      const rows = () => (tree().value ?? []).slice(0, props.height() - 2)
+      return (
+        <box flexDirection="column">
+          <text fg={c.muted()}>{cut("Sessions", width() - 2)}</text>
+          <Show when={tree().error}>
+            <text fg={c.attention()}>{cut("db: " + tree().error, width() - 2)}</text>
+          </Show>
+          <For each={rows()}>
+            {(row) => {
+              if (row.kind === "group") {
+                const active = () => pageDir() === row.dir
+                return (
+                  <box height={1} onMouseDown={() => openProject(row.dir)}>
+                    <text fg={active() ? c.text() : c.accent()} attributes={active() ? 1 : 0}>
+                      {cut((active() ? "▸ " : "▾ ") + row.label, width() - 2)}
+                    </text>
+                  </box>
+                )
+              }
+              const indent = "  ".repeat(row.depth + 1)
+              const current = () => row.id === currentSession()
+              const needsInput = () => waiting().has(row.id)
+              const mark = () => (needsInput() ? "! " : row.busy ? "● " : row.depth ? "└ " : "· ")
+              const isArmed = () => armed() === row.id
+              const fg = () => (isArmed() || needsInput() ? c.attention() : row.busy ? c.busy() : current() ? c.text() : c.muted())
+              // The delete button sits at the row's left edge, over the
+              // indent: "×" on hover, "del?" once armed.
+              const button = () => (isArmed() ? "del? " : hovered() === "tree:" + row.id ? "× " : "")
+              const lead = () => {
+                const full = indent + mark()
+                return button() ? full.slice(Math.min(button().length, full.length - 2)) : full
+              }
+              // opentui delivers the click to the row, not to the button
+              // inside it, so the row checks whether it landed on the button.
+              let rowEl: any
+              return (
+                <box
+                  ref={(el: any) => (rowEl = el)}
+                  height={1}
+                  flexDirection="row"
+                  onMouseOver={() => setHovered("tree:" + row.id)}
+                  onMouseOut={() => hovered() === "tree:" + row.id && setHovered("")}
+                  onMouseDown={(e: any) => {
+                    if (!row.id) return
+                    const left = rowEl?.x ?? 0
+                    if (button() && typeof e?.x === "number" && e.x < left + button().length) {
+                      deleteSession(row.id, row.title, tree.refresh)
+                      return
+                    }
+                    setArmed("")
+                    ctx.ui.router.navigate({ type: "session", sessionID: row.id })
+                  }}
+                >
+                  <box flexDirection="row" height={1} flexGrow={1}>
+                    <Show when={button()}>
+                      <text fg={c.attention()}>{button()}</text>
+                    </Show>
+                    <text fg={fg()}>{lead()}</text>
+                    <text fg={row.model ? (PROVIDER_COLOR[row.model.provider] ?? OTHER_PROVIDER) : c.faint()}>
+                      {(row.model?.tag ?? "").padEnd(3) + " "}
+                    </text>
+                    <text fg={fg()} attributes={current() ? 1 : 0}>
+                      {cut(row.title, width() - 2 - (button().length + lead().length) - 4)}
+                    </text>
+                  </box>
+                </box>
+              )
+            }}
+          </For>
+        </box>
+      )
+    }
+
     // ---- Left panel ---------------------------------------------------------
     ctx.ui.slot({
       append: "app",
@@ -204,26 +332,11 @@ export default Plugin.define({
         }
         const measureTimer = setInterval(measure, 100)
         onCleanup(() => clearInterval(measureTimer))
-        const currentRoot = () => {
-          const id = currentSession()
-          if (!id) return ""
-          try {
-            return ctx.data.session.root(id) ?? id
-          } catch {
-            return id
-          }
-        }
-        const tree = poll(() => {
-          const sessions = sessionTree(ROOT_LIMIT, currentRoot())
-          for (const s of sessions) if (s.title) titles.set(s.id, s.title)
-          return buildRows(sessions, currentRoot(), waiting())
-        })
         const width = () => Math.max(0, box().x - 1)
         const height = () => Math.max(1, (ctx.renderer?.height ?? 40) - 1)
-        const rows = () => (tree().value ?? []).slice(0, height() - 2)
         return (
           <box position="absolute" left={0} top={0} width={1} height={1} ref={(el: any) => { anchor = el; setTimeout(measure, 0) }}>
-            <Show when={width() >= 16}>
+            <Show when={width() >= 16 && !pageDir()}>
               <box
                 position="absolute"
                 left={-box().x}
@@ -232,68 +345,142 @@ export default Plugin.define({
                 height={height()}
                 backgroundColor={c.bg()}
                 zIndex={50}
-                flexDirection="column"
                 paddingLeft={1}
               >
-                <text fg={c.muted()}>{cut("Sessions", width() - 2)}</text>
-                <Show when={tree().error}>
-                  <text fg={c.attention()}>{cut("db: " + tree().error, width() - 2)}</text>
-                </Show>
-                <For each={rows()}>
-                  {(row) => {
-                    if (row.kind === "group") return <text fg={c.accent()}>{cut("▾ " + row.label, width() - 2)}</text>
-                    const indent = "  ".repeat(row.depth + 1)
-                    const current = () => row.id === currentSession()
-                    const needsInput = () => waiting().has(row.id)
-                    const mark = () => (needsInput() ? "! " : row.busy ? "● " : row.depth ? "└ " : "· ")
-                    const isArmed = () => armed() === row.id
-                    const fg = () => (isArmed() || needsInput() ? c.attention() : row.busy ? c.busy() : current() ? c.text() : c.muted())
-                    // The delete button sits at the row's left edge, over the
-                    // indent: "×" on hover, "del?" once armed.
-                    const button = () => (isArmed() ? "del? " : hovered() === row.id ? "× " : "")
-                    const lead = () => {
-                      const full = indent + mark()
-                      return button() ? full.slice(Math.min(button().length, full.length - 2)) : full
-                    }
-                    // opentui delivers the click to the row, not to the button
-                    // inside it, so the row checks whether it landed on the button.
+                <SessionTree width={width} height={height} />
+              </box>
+            </Show>
+          </box>
+        )
+      },
+    })
+
+    // ---- Project page: every session in one project -------------------------
+    const stopRoute = ctx.ui.router.register({
+      name: PAGE,
+      render: (props: { data?: { directory?: string; backTo?: string } }) => {
+        const directory = () => props.data?.directory ?? ""
+        const screenW = () => ctx.renderer?.width ?? 120
+        const screenH = () => ctx.renderer?.height ?? 40
+        const leftW = () => (lastBox.x > 16 ? lastBox.x - 1 : 33)
+        const midW = () => Math.max(20, screenW() - leftW() - 4)
+        const list = poll(() => projectSessions(directory()))
+        const sessions = () => list().value ?? []
+        type Entry = { kind: "bucket"; label: string } | { kind: "session"; index: number }
+        const entries = (): Entry[] => {
+          const out: Entry[] = []
+          let last = ""
+          sessions().forEach((s, index) => {
+            const b = bucket(s.updated)
+            if (b !== last) out.push({ kind: "bucket", label: b }), (last = b)
+            out.push({ kind: "session", index })
+          })
+          return out
+        }
+        const [sel, setSel] = createSignal(0)
+        let scroller: any
+        const keepInView = (index: number) => {
+          const line = entries().findIndex((e) => e.kind === "session" && e.index === index)
+          if (!scroller || line < 0) return
+          try {
+            const top = scroller.scrollTop ?? 0
+            const view = scroller.viewport?.height ?? 10
+            if (line - 1 < top) scroller.scrollTop = Math.max(0, line - 1)
+            else if (line >= top + view) scroller.scrollTop = line - view + 1
+          } catch {}
+        }
+        const move = (to: number) => {
+          const n = sessions().length
+          if (!n) return
+          const next = Math.max(0, Math.min(n - 1, to))
+          setSel(next)
+          keepInView(next)
+        }
+        const open = (index: number) => {
+          const s = sessions()[index]
+          if (s) ctx.ui.router.navigate({ type: "session", sessionID: s.id })
+        }
+        const back = () => {
+          const id = props.data?.backTo
+          ctx.ui.router.navigate(plainRoute(id ? { type: "session", sessionID: id } : undefined))
+        }
+        useKeyboard((key: any) => {
+          const name = key?.name
+          if (name === "escape") back()
+          else if (name === "down" || name === "j") move(sel() + 1)
+          else if (name === "up" || name === "k") move(sel() - 1)
+          else if (name === "pagedown") move(sel() + 10)
+          else if (name === "pageup") move(sel() - 10)
+          else if (name === "end" || (name === "g" && key?.shift)) move(sessions().length - 1)
+          else if (name === "home" || name === "g") move(0)
+          else if (name === "return" || name === "enter") open(sel())
+        })
+        const info = (s: { children: number; updated: number }) =>
+          `${s.children ? `${s.children} sub` : ""}`.padStart(7) + "  " + ago(s.updated).padStart(8)
+        return (
+          <box flexDirection="row" width={screenW()} height={screenH()}>
+            <box width={leftW()} height={screenH()} backgroundColor={c.bg()} paddingLeft={1}>
+              <SessionTree width={leftW} height={screenH} />
+            </box>
+            <box flexDirection="column" flexGrow={1} paddingLeft={2} paddingRight={1}>
+              <text fg={c.text()} attributes={1}>{cut(basename(directory()) || directory(), midW())}</text>
+              <text fg={c.faint()}>
+                {cut(`${directory().replace(homedir(), "~")} · ${sessions().length} sessions`, midW())}
+              </text>
+              <Show when={list().error}>
+                <text fg={c.attention()}>{cut("db: " + list().error, midW())}</text>
+              </Show>
+              <text> </text>
+              <scrollbox ref={(el: any) => (scroller = el)} flexGrow={1} focused>
+                <For each={entries()}>
+                  {(entry) => {
+                    if (entry.kind === "bucket") return <text fg={c.accent()}>{entry.label}</text>
+                    const s = () => sessions()[entry.index]
+                    const selected = () => sel() === entry.index
+                    const isArmed = () => armed() === s()?.id
+                    const button = () => (isArmed() ? "del? " : hovered() === "page:" + s()?.id ? "× " : "")
+                    const needsInput = () => waiting().has(s()?.id)
+                    const mark = () => (needsInput() ? "! " : s()?.busy ? "● " : "  ")
+                    const fg = () => (isArmed() || needsInput() ? c.attention() : s()?.busy ? c.busy() : selected() ? c.text() : c.muted())
+                    const tag = () => modelTag(s()?.modelID, s()?.providerID)
                     let rowEl: any
                     return (
                       <box
                         ref={(el: any) => (rowEl = el)}
                         height={1}
                         flexDirection="row"
-                        onMouseOver={() => setHovered(row.id)}
-                        onMouseOut={() => hovered() === row.id && setHovered("")}
+                        backgroundColor={selected() ? c.selected() : undefined}
+                        onMouseOver={() => { setHovered("page:" + s()?.id); setSel(entry.index) }}
+                        onMouseOut={() => hovered() === "page:" + s()?.id && setHovered("")}
                         onMouseDown={(e: any) => {
-                          if (!row.id) return
-                          const left = rowEl?.x ?? 0
-                          if (button() && typeof e?.x === "number" && e.x < left + button().length) {
-                            deleteSession(row.id, row.title, tree.refresh)
+                          const row = s()
+                          if (!row) return
+                          if (button() && typeof e?.x === "number" && e.x < (rowEl?.x ?? 0) + button().length) {
+                            deleteSession(row.id, row.title ?? "", list.refresh)
                             return
                           }
                           setArmed("")
-                          ctx.ui.router.navigate({ type: "session", sessionID: row.id })
+                          open(entry.index)
                         }}
                       >
-                        <box flexDirection="row" height={1} flexGrow={1}>
-                          <Show when={button()}>
-                            <text fg={c.attention()}>{button()}</text>
-                          </Show>
-                          <text fg={fg()}>{lead()}</text>
-                          <text fg={row.model ? (PROVIDER_COLOR[row.model.provider] ?? OTHER_PROVIDER) : c.faint()}>
-                            {(row.model?.tag ?? "").padEnd(3) + " "}
-                          </text>
-                          <text fg={fg()} attributes={current() ? 1 : 0}>
-                            {cut(row.title, width() - 2 - (button().length + lead().length) - 4)}
-                          </text>
-                        </box>
+                        <text fg={c.attention()}>{button() || ""}</text>
+                        <text fg={fg()}>{button() ? "" : mark()}</text>
+                        <text fg={tag() ? (PROVIDER_COLOR[tag()!.provider] ?? OTHER_PROVIDER) : c.faint()}>
+                          {(tag()?.tag ?? "").padEnd(3) + " "}
+                        </text>
+                        <text fg={fg()} attributes={selected() ? 1 : 0}>
+                          {cut(s()?.title ?? "New session", midW() - 6 - (button() ? button().length - 2 : 0) - 18).padEnd(
+                            Math.max(0, midW() - 6 - (button() ? button().length - 2 : 0) - 18),
+                          )}
+                        </text>
+                        <text fg={c.faint()}>{s() ? info(s()!) : ""}</text>
                       </box>
                     )
                   }}
                 </For>
-              </box>
-            </Show>
+              </scrollbox>
+              <text fg={c.faint()}>{cut("↑↓ select · enter open · esc back · hover × to delete", midW())}</text>
+            </box>
           </box>
         )
       },
@@ -361,6 +548,7 @@ export default Plugin.define({
     return () => {
       clearInterval(statusTimer)
       clearInterval(waitingTimer)
+      if (typeof stopRoute === "function") stopRoute()
       clearTimeout(disarm)
       if (typeof stopListen === "function") stopListen()
       rmSync(file, { force: true })

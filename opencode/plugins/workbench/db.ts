@@ -104,3 +104,32 @@ export function modelsSince(sinceMs: number): Array<{ model: string; tokens: num
     )
     .all(sinceMs) as any[]
 }
+
+export type ProjectSession = {
+  id: string
+  title: string | null
+  created: number
+  updated: number
+  busy: boolean
+  modelID?: string
+  providerID?: string
+  children: number
+  tokens: number
+}
+
+// Every top-level session in one project directory, newest first.
+export function projectSessions(directory: string): ProjectSession[] {
+  const rows = open()
+    .query(
+      `select s.id, s.title, s.time_created as created, s.time_updated as updated,
+              coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) as busy,
+              json_extract(s.model, '$.id') as modelID, json_extract(s.model, '$.providerID') as providerID,
+              (select count(*) from session_v2 c where c.parent_id = s.id and c.time_archived is null) as children,
+              coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) as tokens
+       from session_v2 s
+       where s.directory = ?1 and s.parent_id is null and s.time_archived is null
+       order by s.time_updated desc`,
+    )
+    .all(directory) as any[]
+  return rows.map((r) => ({ ...r, busy: Boolean(r.busy) }))
+}
