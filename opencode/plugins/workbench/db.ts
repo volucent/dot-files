@@ -180,3 +180,35 @@ export function sessionTexts(id: string): { title: string; messages: string[] } 
     .all(id) as Array<{ text: string | null }>
   return { title, messages: rows.map((r) => r.text ?? "").filter(Boolean).slice(0, 4) }
 }
+
+export type Subagent = {
+  id: string
+  depth: number
+  title: string | null
+  agent: string | null
+  created: number
+  busySince: number
+  idleAt: number
+  busy: boolean
+  outcome: string | null
+}
+
+// Every subsession under a root session (subagents and theirs), in the order
+// they were started, with when each last became busy or idle.
+export function subagents(rootID: string): Subagent[] {
+  const rows = open()
+    .query(
+      `with recursive tree(id, depth) as (
+         select id, 1 from session_v2 where parent_id = ?1 and time_archived is null
+         union all
+         select s.id, t.depth + 1 from session_v2 s join tree t on s.parent_id = t.id where s.time_archived is null
+       )
+       select s.id, t.depth, s.title, s.agent, s.time_created as created,
+              coalesce(s.time_busy, s.time_created) as busySince, coalesce(s.time_idle, 0) as idleAt,
+              coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) as busy, s.idle_outcome as outcome
+       from tree t join session_v2 s on s.id = t.id
+       order by s.time_created`,
+    )
+    .all(rootID) as any[]
+  return rows.map((r) => ({ ...r, busy: Boolean(r.busy) }))
+}

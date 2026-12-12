@@ -36,7 +36,7 @@ import { modelTag, type ModelTag } from "./model"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadSettings, saveSettings, type Settings } from "./settings"
 import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, type Remote, type Review } from "./links"
-import { sessionTree, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, type SessionRow, type Usage } from "./db"
+import { sessionTree, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, type SessionRow, type Subagent, type Usage } from "./db"
 
 const REFRESH_MS = 3000
 const ROOT_LIMIT = 40
@@ -132,6 +132,14 @@ function fmt(n: number): string {
 function cut(s: string, width: number): string {
   if (width <= 1) return ""
   return s.length <= width ? s : s.slice(0, width - 1) + "…"
+}
+
+// How long something took or has been going: 42s, 3m05s, 1h05m.
+function elapsed(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s}s`
+  if (s < 3600) return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`
+  return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`
 }
 
 function ago(ms: number): string {
@@ -731,6 +739,51 @@ export default Plugin.define({
         </box>
       )
     }
+    // One subagent: its state mark, title and how long it ran or has run so
+    // far. Click to open it.
+    const SUBAGENT_WIDTH = 36
+    const SubagentLine = (props: { s: Subagent; now: number; viewing: boolean }) => {
+      const [hover, setHover] = createSignal(false)
+      const needsYou = () => waiting().has(props.s.id)
+      const mark = () =>
+        needsYou() ? "! " : props.s.busy ? "● " : props.s.outcome === "failed" ? "✗ " : props.s.outcome === "interrupted" ? "■ " : "✓ "
+      const time = () =>
+        props.s.busy || needsYou() ? elapsed(props.now - props.s.busySince) : elapsed((props.s.idleAt || props.s.created) - props.s.created)
+      const name = () => {
+        const t = props.s.title ?? "Subagent"
+        return props.s.agent && props.s.agent !== "general" ? `${props.s.agent}: ${t}` : t
+      }
+      const indent = () => "  ".repeat(Math.max(0, props.s.depth - 1))
+      const fg = () =>
+        needsYou() || props.s.outcome === "failed"
+          ? c.attention()
+          : props.s.busy
+            ? c.busy()
+            : hover() || props.viewing
+              ? c.text()
+              : c.faint()
+      return (
+        <box
+          flexDirection="row"
+          height={1}
+          onMouseOver={() => setHover(true)}
+          onMouseOut={() => setHover(false)}
+          onMouseUp={() => ctx.ui.router.navigate({ type: "session", sessionID: props.s.id })}
+        >
+          <text fg={fg()} attributes={props.viewing ? 1 : 0}>
+            {(() => {
+              const head = indent() + mark()
+              const room = SUBAGENT_WIDTH - head.length - time().length - 1
+              return head + cut(name(), room).padEnd(room) + " " + time()
+            })()}
+          </text>
+        </box>
+      )
+    }
+    // At most this many subagent rows: every running or waiting one, then
+    // the latest finished ones.
+    const SUBAGENT_ROWS = 6
+
     ctx.ui.slot({
       append: "sidebar.content",
       render: (input: { sessionID: string }) => {
@@ -783,6 +836,33 @@ export default Plugin.define({
         }
         const line = (label: string, u: Usage | undefined, extra = "") =>
           u ? `${label.padEnd(9)}${fmt(u.input + u.output).padStart(6)} tok${u.cost > 0 ? `  $${u.cost.toFixed(2)}` : ""}${extra}` : label
+        // Reuse unchanged rows so a refresh doesn't rebuild them (and drop hover).
+        const seen = new Map<string, Subagent>()
+        const subs = poll(
+          () =>
+            subagents(root()).map((x) => {
+              const old = seen.get(x.id)
+              if (old && JSON.stringify(old) === JSON.stringify(x)) return old
+              seen.set(x.id, x)
+              return x
+            }),
+          2000,
+        )
+        const [now, setNow] = createSignal(Date.now())
+        const clock = setInterval(() => (subs().value ?? []).some((x) => x.busy || waiting().has(x.id)) && setNow(Date.now()), 1000)
+        onCleanup(() => clearInterval(clock))
+        const shownSubs = createMemo(() => {
+          const all = subs().value ?? []
+          const live = all.filter((x) => x.busy || waiting().has(x.id))
+          const done = all.filter((x) => !live.includes(x)).sort((a, b) => b.idleAt - a.idleAt)
+          const keep = new Set([...live, ...done.slice(0, Math.max(0, SUBAGENT_ROWS - live.length))])
+          return { rows: all.filter((x) => keep.has(x)), live: live.length, done: done.length, hidden: all.length - keep.size }
+        })
+        const subsSummary = () => {
+          const m = shownSubs()
+          const parts = [m.live ? `${m.live} running` : "", m.done ? `${m.done} done` : ""].filter(Boolean)
+          return parts.join(" · ")
+        }
         const here = poll(() => sessionLocation(root()))
         const project = () => here().value?.project
         const inWorktree = () => here().value && here().value!.directory !== here().value!.project
@@ -805,6 +885,21 @@ export default Plugin.define({
               </Show>
               <Show when={!L().review && !showBranch() && L().remote}>
                 <LinkLine label="Repo" text={L().remote!.path.split("/").pop() + " ↗"} onClick={() => openUrl(L().remote!.web)} />
+              </Show>
+              <text> </text>
+            </Show>
+            <Show when={shownSubs().rows.length > 0}>
+              <box flexDirection="row" height={1}>
+                <text fg={c.text()} attributes={1}>
+                  Subagents
+                </text>
+                <text fg={c.faint()}>{"  " + subsSummary()}</text>
+              </box>
+              <For each={shownSubs().rows}>
+                {(x) => <SubagentLine s={x} now={now()} viewing={x.id === input.sessionID} />}
+              </For>
+              <Show when={shownSubs().hidden > 0}>
+                <text fg={c.faint()}>{`  +${shownSubs().hidden} earlier`}</text>
               </Show>
               <text> </text>
             </Show>
