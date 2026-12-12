@@ -106,17 +106,6 @@
           }
         ]
       }
-    ],
-    "Stop": [
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash ~/.claude/notify-input.sh"
-          }
-        ]
-      }
     ]
   },
   "statusLine": {
