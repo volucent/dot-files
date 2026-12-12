@@ -87,8 +87,13 @@ local function count(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n 
 
 local function focusGhostty() hs.application.launchOrFocus("Ghostty") end
 
+-- The OpenCode desktop app's icon, read from its bundle; nil if it isn't
+-- installed. macOS always draws Hammerspoon's own icon on the left of a
+-- notification (setIdImage no longer works), so this goes on the right.
+local opencodeIcon = hs.image.imageFromAppBundle("ai.opencode.desktop")
+
 local function notify(title, text)
-  hs.notify.new(focusGhostty, { title = title, informativeText = text, withdrawAfter = 10 }):send()
+  hs.notify.new(focusGhostty, { title = title, informativeText = text, withdrawAfter = 10, contentImage = opencodeIcon }):send()
 end
 
 local function render()
