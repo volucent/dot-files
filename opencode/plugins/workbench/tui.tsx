@@ -36,7 +36,7 @@ import { modelTag, type ModelTag } from "./model"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadTitled, markTitled, reviewTitle } from "./titles"
 import { loadSettings, saveSettings, type Settings } from "./settings"
-import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, type Remote, type Review } from "./links"
+import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, installFinderLinks, openLocal, type Remote, type Review } from "./links"
 import { sessionTree, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, recentRoots, type SessionRow, type Subagent, type Usage } from "./db"
 
 const REFRESH_MS = 3000
@@ -400,6 +400,14 @@ export default Plugin.define({
     }
     const worktreeForNext = (project = currentProject()) => nextWorktree() ?? (project ? projectUsesWorktree(project) : true)
     const toast = (message: string, variant?: string) => ctx.ui.toast?.show?.({ message, ...(variant ? { variant } : {}) })
+    const finderError = (err: unknown) => toast(`Cannot open link: ${err instanceof Error ? err.message : err}`, "error")
+    const openFolder = (path?: string) => {
+      if (path && process.platform === "darwin") void openLocal(path).catch(finderError)
+    }
+    const stopFinderLinks = installFinderLinks(ctx.renderer, () => {
+      const id = currentSession()
+      return id ? sessionLocation(id)?.directory : pageDir() ?? ctx.data.location.default()?.directory
+    }, finderError)
     let creating = false
     const newSession = async (target?: string) => {
       if (creating) return
@@ -720,7 +728,7 @@ export default Plugin.define({
             </box>
             <box flexDirection="column" flexGrow={1} paddingLeft={2} paddingRight={1}>
               <text fg={c.text()} attributes={1}>{cut(basename(directory()) || directory(), midW())}</text>
-              <text fg={c.faint()}>
+              <text fg={c.faint()} onMouseUp={() => openFolder(directory())}>
                 {cut(`${directory().replace(homedir(), "~")} · ${sessions().length} sessions`, midW())}
               </text>
               <box height={1} onMouseDown={() => setProjectUsesWorktree(directory(), !projectUsesWorktree(directory()))}>
@@ -967,7 +975,7 @@ export default Plugin.define({
             <text fg={c.text()} attributes={1}>
               Worktree
             </text>
-            <text fg={c.muted()}>
+            <text fg={c.muted()} onMouseUp={() => openFolder(here().value?.directory)}>
               {cut("This session  " + (inWorktree() ? "⎇ " + basename(here().value!.directory) : "main checkout"), PANEL_TEXT)}
             </text>
             <text fg={c.muted()}>{cut("New session → " + (project() ? basename(project()!) : "?"), PANEL_TEXT)}</text>
@@ -1051,7 +1059,7 @@ export default Plugin.define({
         }
         return (
           <Show when={repo()}>
-            <text fg={c.muted()}>{repo()}</text>
+            <text fg={c.muted()} onMouseUp={() => openFolder(where()?.project)}>{repo()}</text>
           </Show>
         )
       },
@@ -1072,6 +1080,7 @@ export default Plugin.define({
     const statusTimer = setInterval(writeStatus, 2000)
     const stopListen = ctx.data.listen?.(() => writeStatus())
     return () => {
+      stopFinderLinks?.()
       clearInterval(statusTimer)
       clearInterval(waitingTimer)
       clearInterval(retitleTimer)

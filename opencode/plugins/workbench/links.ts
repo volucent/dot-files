@@ -3,6 +3,10 @@
 // in; every call runs in the background with a timeout, never on the UI thread.
 // Plain module: only the plugin's entry file can import solid-js.
 import { execFile, spawn } from "node:child_process"
+import { realpath, stat } from "node:fs/promises"
+import { homedir } from "node:os"
+import { extname, isAbsolute, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 
 // Linear: the workspace in issue URLs, and the team keys a ticket id can have.
 export const LINEAR_WORKSPACE = "trendinc"
@@ -135,4 +139,63 @@ export function openUrl(url: string) {
   try {
     spawn("open", [url], { stdio: "ignore", detached: true }).unref()
   } catch {}
+}
+
+// Markdown targets belong to the displayed worktree, not the CLI's launch folder.
+export function localPath(href: string, directory?: string): string | undefined {
+  if (!href || /^(?:#|\?|\/\/)/.test(href)) return
+  if (/^file:\/\//i.test(href)) return fileURLToPath(href)
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[^/]+:\d+(?::\d+)?$/.test(href)) return
+  const path = decodeURIComponent(href.split(/[?#]/, 1)[0]).replace(/:\d+(?::\d+)?$/, "")
+  if (path.startsWith("~/")) return resolve(homedir(), path.slice(2))
+  if (isAbsolute(path)) return path
+  if (!directory) throw new Error("No session directory for this link")
+  return resolve(directory, path)
+}
+
+function macOpen(...args: string[]) {
+  return new Promise<void>((ok, fail) => {
+    execFile("/usr/bin/open", args, (err) => err ? fail(err) : ok())
+  })
+}
+
+export async function openLocal(path: string) {
+  const target = await realpath(path)
+  const info = await stat(target)
+  // Never launch an application or executable from a chat link.
+  if (/\.(app|command|tool|workflow|action|pkg|mpkg|scpt|webloc|url)$/i.test(target)) return macOpen("-R", target)
+  if (info.isDirectory()) return macOpen("-a", "Finder", target)
+  if (!info.isFile() || (info.mode & 0o111) || !extname(target)) return macOpen("-R", target)
+  return macOpen(target).catch(() => macOpen("-R", target))
+}
+
+// OpenCode 2.5 has no link-handler slot. Intercept only plain clicks on local
+// links before the session's HTTP-only handler, and undo the hook on reload.
+export function installFinderLinks(renderer: any, directory: () => string | undefined, report: (err: unknown) => void) {
+  const send = renderer?.sendMouseEvent
+  if (process.platform !== "darwin" || typeof send !== "function" || !renderer.getLinkAt || !renderer.getSelection) return
+  const dispatch = (target: unknown, event: any) => {
+    const { type, button, isDragging, modifiers, x, y } = event
+    if (type === "up" && button === 0 && isDragging && !modifiers.ctrl && !modifiers.alt && !modifiers.shift) {
+      const selection = renderer.getSelection()
+      const href = selection?.isStart && selection.behavior === "cell" && renderer.getLinkAt(x, y)
+      if (href && !/^https?:/i.test(href)) {
+        try {
+          const path = localPath(href, directory())
+          if (path) {
+            void openLocal(path).catch(report)
+            return
+          }
+        } catch (err) {
+          report(err)
+          return
+        }
+      }
+    }
+    return send.call(renderer, target, event)
+  }
+  renderer.sendMouseEvent = dispatch
+  return () => {
+    if (renderer.sendMouseEvent === dispatch) renderer.sendMouseEvent = send
+  }
 }
