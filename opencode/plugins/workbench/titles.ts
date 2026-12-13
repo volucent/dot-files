@@ -1,6 +1,7 @@
 // Titles for review sessions. When a session's first message asks for a
 // review of a merge request or pull request (says "review" and links it, or
-// names it as "MR !1181"), the title becomes "<ticket> review · <author>",
+// names it as "MR !1181"), the title becomes "<ticket> review · <author>"
+// (first five characters of the author's name),
 // with the MR/PR number standing in when there is no Linear ticket.
 // opencode's own title model drops its result when a session is renamed
 // while it works, so this title stays.
@@ -62,7 +63,9 @@ export async function reviewTitle(text: string, dir: string): Promise<string | u
   const d = await details(link)
   const ticket = linearTicket(d?.branch, d?.title, d?.body, text)
   const name = ticket ?? (link.kind === "mr" ? `!${link.number}` : `PR #${link.number}`)
-  return d?.author ? `${name} review · ${d.author}` : `${name} review`
+  // The author's name cut to its first five characters ("Pasha Oakes" → "Pasha").
+  const author = d?.author.slice(0, 5).trim()
+  return author ? `${name} review · ${author}` : `${name} review`
 }
 
 // Sessions already looked at, so a title is set once and a rename by hand
