@@ -9,23 +9,28 @@
 
 msg_file="$1"
 
-# POSIX ERE for macOS awk: no \b, so word edges are spelled out.
-w='(^|[^a-z0-9])'
-e='([^a-z0-9]|$)'
-ai="claude|anthropic|${w}(opus|sonnet|haiku|fable)${e}|openai|chatgpt|gpt-?[0-9o]|codex|copilot|cursor[ .-]?(ai|agent|com)|${w}cursor${e}|gemini|aider|${w}devin${e}|windsurf|codeium|tabnine|amazon q|codewhisperer|llama|mistral|grok|deepseek|qwen|${w}kiro${e}|${w}cline${e}|roo ?code|${w}(ai|llm)${e}"
+# Match the attribution label, not arbitrary words in a person's name or email.
+ai='claude( code| (opus|sonnet|haiku|fable))?|anthropic|openai( codex)?|chatgpt|gpt-?[0-9][0-9a-z.-]*|codex|github copilot|copilot|cursor([ .-]?(ai|agent|com))?|gemini( cli)?|aider|devin|windsurf|codeium|tabnine|amazon q|codewhisperer|llama|mistral|grok|deepseek|qwen|kiro|cline|roo ?code|ai|llm|opus|sonnet|haiku|fable'
+bot='<(noreply@anthropic[.]com|codex@openai[.]com|copilot@github[.]com|cursoragent@cursor[.]com|([0-9]+[+])?(claude|copilot|devin-ai|cursoragent|github-actions-copilot)[[]bot[]]@users[.]noreply[.]github[.]com)>'
 trailer='^[[:space:]]*(co-?authored-?by|generated-?by|generated-?with|assisted-?by|ai-?assisted(-?by)?|ai-?generated(-?by)?|written-?by|created-?by|made-?with|helped-?by|signed-?off-?by|authored-?by|tool|model)[[:space:]]*:'
 generated='^[[:space:]]*(🤖[[:space:]]*)?(generated|created|written|authored|made|built|produced|assisted)[[:space:]]+(with|by|using|via|in)[[:space:]]'
 
 if [ -f "$msg_file" ]; then
   tmp="$(mktemp)"
   removed="$(mktemp)"
-  LC_ALL=en_US.UTF-8 awk -v ai="$ai" -v trailer="$trailer" -v generated="$generated" -v removed="$removed" '
+  LC_ALL=en_US.UTF-8 awk -v ai="$ai" -v bot="$bot" -v trailer="$trailer" -v generated="$generated" -v removed="$removed" '
+    BEGIN {
+      label = "^[[:space:]]*[[]?(" ai ")([ -]?[0-9][0-9a-z.-]*)?([]][(].*[)])?[[:space:]]*$"
+    }
     {
       l = tolower($0)
       drop = 0
-      if (l ~ trailer && l ~ ai) drop = 1
-      else if (l ~ generated && l ~ ai) drop = 1
-      else if (l ~ /^[[:space:]]*🤖/ && l ~ ai) drop = 1
+      if (sub(trailer, "", l) || sub(generated, "", l) || sub(/^[[:space:]]*🤖[[:space:]]*/, "", l)) {
+        if (l ~ bot) drop = 1
+        email = sub(/[[:space:]]*<[^>]*>[[:space:]]*$/, "", l)
+        ambiguous = email && l ~ /^[[:space:]]*(devin|claude|ai|sonnet|kiro|cline|fable|gemini)$/
+        if (!ambiguous && l ~ label) drop = 1
+      }
       if (drop) { print > removed; next }
       lines[++n] = $0
     }

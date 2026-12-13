@@ -31,7 +31,7 @@ import { useKeyboard } from "@opentui/solid"
 import { createMemo, createSignal, For, Show, onCleanup } from "solid-js"
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, join } from "node:path"
+import { basename, join, resolve } from "node:path"
 import { modelTag, type ModelTag } from "./model"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadTitled, markTitled, reviewTitle } from "./titles"
@@ -408,19 +408,17 @@ export default Plugin.define({
         const start = target ?? currentProject() ?? ctx.data.location.default()?.directory
         const info = await ctx.client.location.get({ location: { directory: start } })
         const project = info?.project?.directory && info.project.directory !== "/" ? info.project.directory : start
-        const useWorktree = worktreeForNext(project) && info?.project?.id && info.project.id !== "global"
-        setNextWorktree(undefined)
+        const useWorktree = worktreeForNext(project) && info?.project?.id !== "global"
         let directory = project
         if (useWorktree) {
+          if (!info?.project?.id || !project) throw new Error("Cannot determine the worktree project")
           toast("Creating worktree…")
-          try {
-            const wt = await ctx.client.worktree.create({ projectID: info.project.id })
-            directory = wt?.directory ?? project
-          } catch (e: any) {
-            toast(`No worktree (${e?.message ?? e}); starting in ${basename(project)}`, "warning")
-          }
+          const wt = await ctx.client.worktree.create({ projectID: info.project.id })
+          if (!wt?.directory || resolve(wt.directory) === resolve(project)) throw new Error("No separate worktree returned")
+          directory = wt.directory
         }
         const session = await ctx.client.session.create({ location: { directory } })
+        setNextWorktree(undefined)
         ctx.ui.router.navigate({ type: "session", sessionID: session.id })
         if (directory !== project) toast(`New session in worktree ${basename(directory)}`)
       } catch (e: any) {

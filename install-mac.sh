@@ -5,22 +5,7 @@ DOTFILES="$(cd "$(dirname "$0")" && pwd)"
 MATT_POCOCK_SKILLS="../../mattpocock/skills"
 MATT_POCOCK_ENGINEERING_SKILLS="$DOTFILES/$MATT_POCOCK_SKILLS/skills/engineering"
 
-link() {
-  local src="$DOTFILES/$1"
-  local dst="$2"
-
-  mkdir -p "$(dirname "$dst")"
-
-  if [ -L "$dst" ]; then
-    rm "$dst"
-  elif [ -e "$dst" ]; then
-    echo "  backup $dst -> ${dst}.bak"
-    mv "$dst" "${dst}.bak"
-  fi
-
-  ln -s "$src" "$dst"
-  echo "  $dst -> $src"
-}
+source "$DOTFILES/install-link.sh"
 
 link_matt_pocock_engineering_skills() {
   if [ ! -d "$MATT_POCOCK_ENGINEERING_SKILLS" ]; then
@@ -91,6 +76,7 @@ git config --global core.hooksPath ~/.config/git/hooks
 link claude/settings.json ~/.claude/settings.json
 link claude/CLAUDE.md ~/.claude/CLAUDE.md
 link claude/statusline-command.sh ~/.claude/statusline-command.sh
+link claude/notify-input.sh ~/.claude/notify-input.sh
 link claude/session-name.sh ~/.claude/session-name.sh
 link claude/chat-name.sh ~/.claude/chat-name.sh
 link claude/lint-on-commit.sh ~/.claude/lint-on-commit.sh
@@ -114,11 +100,6 @@ mkdir -p ~/.claude/skills/ticket-worker
 link claude/skills/ticket-worker/SKILL.md ~/.claude/skills/ticket-worker/SKILL.md
 link skills/quiz ~/.claude/skills/quiz
 link skills/quiz ~/.agents/skills/quiz
-# Old installs made a real folder holding a SKILL.md link; `link` would back it up
-# inside skills/, where it loads as a duplicate skill.
-if [ -d ~/.claude/skills/weekly-report ] && [ ! -L ~/.claude/skills/weekly-report ]; then
-  rm -r ~/.claude/skills/weekly-report
-fi
 link skills/weekly-report ~/.claude/skills/weekly-report
 link skills/weekly-report ~/.agents/skills/weekly-report
 

@@ -17,8 +17,13 @@ ANIMALS=(
   puffin badger ferret lemur chinchilla toucan starling finch heron osprey
 )
 
-HASH=$(echo -n "$SESSION_ID" | md5sum | tr -dc '0-9' | head -c10)
-ADJ_IDX=$(( ${HASH:0:5} % ${#ADJECTIVES[@]} ))
-ANI_IDX=$(( ${HASH:5:5} % ${#ANIMALS[@]} ))
+if command -v md5sum >/dev/null; then
+  HASH=$(printf %s "$SESSION_ID" | md5sum)
+else
+  HASH=$(printf %s "$SESSION_ID" | md5 -q)
+fi
+HASH=$(printf %s "${HASH%% *}" | tr -dc '0-9' | head -c10)
+ADJ_IDX=$(( 10#0${HASH:0:5} % ${#ADJECTIVES[@]} ))
+ANI_IDX=$(( 10#0${HASH:5:5} % ${#ANIMALS[@]} ))
 
 echo "${ADJECTIVES[$ADJ_IDX]}-${ANIMALS[$ANI_IDX]}"
