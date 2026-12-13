@@ -34,9 +34,10 @@ import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { modelTag, type ModelTag } from "./model"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
+import { loadTitled, markTitled, reviewTitle } from "./titles"
 import { loadSettings, saveSettings, type Settings } from "./settings"
 import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, type Remote, type Review } from "./links"
-import { sessionTree, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, type SessionRow, type Subagent, type Usage } from "./db"
+import { sessionTree, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, recentRoots, type SessionRow, type Subagent, type Usage } from "./db"
 
 const REFRESH_MS = 3000
 const ROOT_LIMIT = 40
@@ -312,6 +313,42 @@ export default Plugin.define({
     }
     refreshWaiting()
     const waitingTimer = setInterval(refreshWaiting, 2000)
+
+    // Review sessions get "<ticket or MR> review · <author>" as their title,
+    // decided once from the first message of each session started in the
+    // last half hour (see titles.ts).
+    const titled = new Set(loadTitled())
+    const titling = new Set<string>()
+    const retitle = () => {
+      let rows: ReturnType<typeof recentRoots> = []
+      try {
+        rows = recentRoots(Date.now() - 30 * 60_000)
+      } catch {
+        return
+      }
+      for (const r of rows) {
+        if (titled.has(r.id) || titling.has(r.id)) continue
+        let first: string | undefined
+        try {
+          first = sessionTexts(r.id).messages[0]
+        } catch {}
+        if (!first) continue
+        titling.add(r.id)
+        void (async () => {
+          try {
+            const title = await reviewTitle(first!, r.directory)
+            if (title && title !== r.title) await ctx.client.session.update({ sessionID: r.id, title })
+          } catch {}
+          titled.add(r.id)
+          titling.delete(r.id)
+          try {
+            markTitled(r.id)
+          } catch {}
+        })()
+      }
+    }
+    retitle()
+    const retitleTimer = setInterval(retitle, 3000)
 
     // Delete: hover a row to show ×, click it once to arm (row turns red,
     // × becomes "del?"), click again within 4s to delete the session and its
@@ -1039,6 +1076,7 @@ export default Plugin.define({
     return () => {
       clearInterval(statusTimer)
       clearInterval(waitingTimer)
+      clearInterval(retitleTimer)
       if (typeof stopRoute === "function") stopRoute()
       if (typeof stopCommands === "function") stopCommands()
       clearTimeout(disarm)

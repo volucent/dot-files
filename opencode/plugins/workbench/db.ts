@@ -212,3 +212,13 @@ export function subagents(rootID: string): Subagent[] {
     .all(rootID) as any[]
   return rows.map((r) => ({ ...r, busy: Boolean(r.busy) }))
 }
+
+// Top-level sessions started since `sinceMs`, for titling new review sessions.
+export function recentRoots(sinceMs: number): Array<{ id: string; directory: string; title: string | null }> {
+  return open()
+    .query(
+      `select id, directory, title from session_v2
+       where parent_id is null and time_archived is null and time_created >= ?1`,
+    )
+    .all(sinceMs) as any[]
+}
