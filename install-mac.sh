@@ -64,6 +64,7 @@ link opencode/scripts/allow-suggest.py ~/.config/opencode/scripts/allow-suggest.
 link hammerspoon/init.lua ~/.hammerspoon/init.lua
 link hammerspoon/keycount.lua ~/.hammerspoon/keycount.lua
 link hammerspoon/opencode.lua ~/.hammerspoon/opencode.lua
+link hammerspoon/hive.lua ~/.hammerspoon/hive.lua
 link hammerspoon/opencode-keys.lua ~/.hammerspoon/opencode-keys.lua
 
 # Zsh (work config; source from your personal ~/.zshrc)

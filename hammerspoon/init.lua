@@ -79,6 +79,7 @@ hs.shutdownCallback = function() keycount.save() end
 
 -- opencode sessions in the menu bar: waiting for you, working, today's tokens.
 opencodeStatus = require("opencode")
+hiveAlerts = require("hive")
 -- ⌘N in an opencode window starts a new opencode session instead of a new Ghostty window.
 opencodeKeys = require("opencode-keys")
 
