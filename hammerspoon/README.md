@@ -4,7 +4,9 @@ App hotkeys, a key-usage counter and opencode status in the menu bar. `install-m
 
 ## opencode menu bar
 
-`opencode.lua` shows `! N` (red) for sessions waiting for you, `● N` for sessions working, and `◇` when nothing runs. Click it for the list, today's tokens and a shortcut to Ghostty. It notifies when a session starts waiting and when a top-level session finishes.
+`opencode.lua` shows `! N` (red) for sessions waiting for you, `● N` for sessions working, and `◇` when nothing runs. Click it for the list, today's tokens and a shortcut to Ghostty. It notifies when a session starts waiting and when a top-level session finishes, except for routine Hive completions.
+
+Hive sessions (`ses_hive_` IDs) stay visible in the menu. The `quiet-hive` CLI plugin applies the same completion filter to OpenCode sounds and notifications. Keep `-opencode.notifications` and `./quiet-hive` together in `cli.json` so only one notifier runs. Questions, permission requests and errors still use normal OpenCode alerts.
 
 - Working sessions and usage come from opencode's database, read-only.
 - "Waiting for you" comes from status files the opencode `workbench` plugin writes per open window (`~/.local/state/opencode-workbench/`), since the database doesn't record it.

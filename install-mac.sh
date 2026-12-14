@@ -53,6 +53,7 @@ link zed/tasks.json ~/.config/zed/tasks.json
 link zed/themes/umber.json ~/.config/zed/themes/umber.json
 
 # opencode (UI settings + theme; opencode.jsonc stays local)
+link opencode/quiet-hive ~/.config/opencode/quiet-hive
 link opencode/cli.json ~/.config/opencode/cli.json
 link opencode/themes/slate.json ~/.config/opencode/themes/slate.json
 link opencode/plugins/workbench ~/.config/opencode/plugins/workbench

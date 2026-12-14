@@ -151,7 +151,9 @@ local function tick()
     if not seenWaiting[id] then notify("opencode needs you", title) end
   end
   for id, s in pairs(seenWorking) do
-    if not state.working[id] and not s.parent then notify("opencode finished", s.title) end
+    if not state.working[id] and not s.parent and not id:match("^ses_hive_") then
+      notify("opencode finished", s.title)
+    end
   end
   seenWaiting, seenWorking = state.waiting, state.working
   render()
