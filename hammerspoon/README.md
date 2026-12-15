@@ -20,6 +20,7 @@ Ghostty handles every ⌘ shortcut itself, so opencode never sees them. `opencod
 | Shortcut | In an opencode window |
 |---|---|
 | ⌘N | New opencode session (sends Ctrl+X N) instead of a new Ghostty window. The workbench plugin starts it in a git worktree unless you opted out. |
+| ⌘V | Paste a clipboard image into the prompt (sends Ctrl+V for PNG, TIFF or JPEG). Use ⌃⇧⌘4 to capture a region to the clipboard. Text paste stays with Ghostty. |
 
 Add more in `M.bindings`.
 

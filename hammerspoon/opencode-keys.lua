@@ -8,11 +8,20 @@ local M = {}
 
 local GHOSTTY = "com.mitchellh.ghostty"
 -- Physical key codes (U.S. ANSI positions), so they work with any input source.
-local KEY = { n = 45, x = 7 }
+local KEY = { n = 45, x = 7, v = 9 }
+
+-- Check formats only; OpenCode reads the image itself via prompt.paste.
+local function hasImage()
+  for _, uti in ipairs(hs.pasteboard.contentTypes() or {}) do
+    if uti == "public.png" or uti == "public.tiff" or uti == "public.jpeg" then return true end
+  end
+  return false
+end
 
 -- ⌘ + key → keys sent to opencode instead. opencode's leader key is Ctrl+X.
 M.bindings = {
   { key = KEY.n, does = "new session", send = { { { "ctrl" }, KEY.x }, { {}, KEY.n } } },
+  { key = KEY.v, does = "paste image", when = hasImage, send = { { { "ctrl" }, KEY.v } } },
 }
 
 function M.isOpencode(app, title)
@@ -38,6 +47,7 @@ M.tap = hs.eventtap.new({ types.keyDown }, function(event)
       local app = hs.application.frontmostApplication()
       local win = app and app:focusedWindow()
       if not M.isOpencode(app, win and win:title()) then return false end
+      if b.when and not b.when() then return false end
       -- Post after this callback returns, so the new events aren't seen mid-tap.
       hs.timer.doAfter(0, function() send(b.send) end)
       return true
