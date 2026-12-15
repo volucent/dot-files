@@ -50,6 +50,8 @@ link kitty/kitty.conf ~/.config/kitty/kitty.conf
 link git/hooks ~/.config/git/hooks
 git config --global core.hooksPath ~/.config/git/hooks
 
+install_agent_memory
+
 # Claude Code
 link claude/settings.json ~/.claude/settings.json
 link claude/CLAUDE.md ~/.claude/CLAUDE.md

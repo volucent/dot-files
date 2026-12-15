@@ -208,8 +208,9 @@ function poll<T>(read: () => T, ms = REFRESH_MS): (() => { value?: T; error?: st
 }
 
 type Row =
+  | { kind: "section"; label: string }
   | { kind: "group"; label: string; dir: string }
-  | { kind: "session"; id: string; title: string; depth: number; busy: boolean; model?: ModelTag; worktree: boolean }
+  | { kind: "session"; id: string; title: string; depth: number; busy: boolean; unread: boolean; model?: ModelTag; worktree: boolean }
 
 // Subsessions are hidden unless they wait for your input (a permission or a
 // question), or lead to one that does. Roots always show.
@@ -230,16 +231,27 @@ function buildRows(sessions: SessionRow[], currentRoot: string, waiting: Set<str
   const needsYou = (s: SessionRow): boolean => waiting.has(s.id) || (byParent.get(s.id) ?? []).some(needsYou)
   const rows: Row[] = []
   const add = (s: SessionRow, depth: number) => {
-    rows.push({ kind: "session", id: s.id, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, model: modelTag(s.modelID, s.providerID), worktree: s.directory !== s.project })
+    rows.push({ kind: "session", id: s.id, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, unread: s.unread, model: modelTag(s.modelID, s.providerID), worktree: s.directory !== s.project })
     for (const k of byParent.get(s.id) ?? []) if (needsYou(k)) add(k, depth + 1)
   }
-  // The current session's project goes first, with the current session in it.
+  // Pin actionable sessions above the project cutoff, with prompts first.
+  const roots = sessions.filter((s) => !s.parentID)
+  const input = roots.filter(needsYou)
+  const review = roots.filter((s) => s.unread && !needsYou(s))
+  const pinned = new Set([...input, ...review])
+  const section = (label: string, items: SessionRow[]) => {
+    if (!items.length) return
+    rows.push({ kind: "section", label: `${label} (${items.length})` })
+    for (const s of items) add(s, 0)
+  }
+  section("Needs input", input)
+  section("To review", review)
   const currentDir = sessions.find((s) => s.id === currentRoot)?.project
   const ordered = [...groups].sort(([a], [b]) => Number(b === currentDir) - Number(a === currentDir))
   for (const [dir, roots] of ordered) {
     rows.push({ kind: "group", label: basename(dir) || dir, dir })
-    const shown = roots.slice(0, 6)
-    for (const r of roots) if (!shown.includes(r) && (r.id === currentRoot || needsYou(r))) shown.push(r)
+    const shown = roots.filter((r) => !pinned.has(r)).slice(0, 6)
+    for (const r of roots) if (r.id === currentRoot && !pinned.has(r) && !shown.includes(r)) shown.push(r)
     for (const r of shown) add(r, 0)
   }
   return rows
@@ -510,7 +522,7 @@ export default Plugin.define({
         }
       }
       const tree = poll(() => {
-        const sessions = sessionTree(ROOT_LIMIT, currentRoot())
+        const sessions = sessionTree(ROOT_LIMIT, currentRoot(), waiting())
         for (const s of sessions) if (s.title) titles.set(s.id, s.title)
         return buildRows(sessions, currentRoot(), waiting())
       })
@@ -525,6 +537,7 @@ export default Plugin.define({
           </Show>
           <For each={rows()}>
             {(row) => {
+              if (row.kind === "section") return <text fg={c.text()} attributes={1}>{cut(row.label, width() - 2)}</text>
               if (row.kind === "group") {
                 const active = () => pageDir() === row.dir
                 // Where ⌘N goes: this group's name is bright and bold.
@@ -555,9 +568,9 @@ export default Plugin.define({
               const indent = "  ".repeat(row.depth + 1)
               const current = () => row.id === currentSession()
               const needsInput = () => waiting().has(row.id)
-              const mark = () => (needsInput() ? "! " : row.busy ? "● " : row.depth ? "└ " : row.worktree ? "⎇ " : "· ")
+              const mark = () => (needsInput() ? "! " : row.busy ? "● " : row.unread ? "◆ " : row.depth ? "└ " : row.worktree ? "⎇ " : "· ")
               const isArmed = () => armed() === row.id
-              const fg = () => (isArmed() || needsInput() ? c.attention() : row.busy ? c.busy() : current() ? c.text() : c.muted())
+              const fg = () => (isArmed() || needsInput() ? c.attention() : row.busy ? c.busy() : row.unread ? c.accent() : current() ? c.text() : c.muted())
               // The delete button sits at the row's left edge, over the
               // indent: "×" on hover, "del?" once armed.
               const button = () => (isArmed() ? "del? " : hovered() === "tree:" + row.id ? "× " : "")
@@ -749,8 +762,8 @@ export default Plugin.define({
                     const isArmed = () => armed() === s()?.id
                     const button = () => (isArmed() ? "del? " : hovered() === "page:" + s()?.id ? "× " : "")
                     const needsInput = () => waiting().has(s()?.id)
-                    const mark = () => (needsInput() ? "! " : s()?.busy ? "● " : s() && s()!.directory !== directory() ? "⎇ " : "  ")
-                    const fg = () => (isArmed() || needsInput() ? c.attention() : s()?.busy ? c.busy() : selected() ? c.text() : c.muted())
+                    const mark = () => (needsInput() ? "! " : s()?.busy ? "● " : s()?.unread ? "◆ " : s() && s()!.directory !== directory() ? "⎇ " : "  ")
+                    const fg = () => (isArmed() || needsInput() ? c.attention() : s()?.busy ? c.busy() : s()?.unread ? c.accent() : selected() ? c.text() : c.muted())
                     const tag = () => modelTag(s()?.modelID, s()?.providerID)
                     let rowEl: any
                     return (
