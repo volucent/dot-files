@@ -36,15 +36,16 @@ local function poll()
   if task or hs.fs.attributes(socket, "mode") ~= "socket" then return end
   local id = hs.host.uuid()
   local request = { v = 1, requestId = id, method = "issues", params = { ws = "hive" } }
-  task = hs.task.new("/usr/bin/nc", function(code, stdout)
+  -- A stale socket makes nc exit before hs.task:setInput writes, killing
+  -- Hammerspoon with SIGPIPE. Keep both ends of the pipe in the child.
+  task = hs.task.new("/bin/sh", function(code, stdout)
     task = nil
     if code ~= 0 then return end
     local reply = hs.json.decode(stdout)
     if reply and reply.requestId == id and type(reply.result) == "table" then
       update(reply.result)
     end
-  end, { "-w", "3", "-U", socket })
-  task:setInput(hs.json.encode(request) .. "\n")
+  end, { "-c", [[printf '%s\n' "$1" | /usr/bin/nc -w 3 -U "$2"]], "hive-poll", hs.json.encode(request), socket })
   if not task:start() then task = nil end
 end
 
