@@ -79,6 +79,8 @@ mkdir -p ~/.claude/skills/ticket-worker
 link claude/skills/ticket-worker/SKILL.md ~/.claude/skills/ticket-worker/SKILL.md
 link skills/quiz ~/.claude/skills/quiz
 link skills/quiz ~/.agents/skills/quiz
+link skills/review-chain ~/.claude/skills/review-chain
+link skills/review-chain ~/.agents/skills/review-chain
 link skills/weekly-report ~/.claude/skills/weekly-report
 link skills/weekly-report ~/.agents/skills/weekly-report
 

@@ -1,17 +1,34 @@
 ---
 name: review-chain
-description: Review an MR in a chain — an Opus pass finds everything, fresh Fable passes weed out the negligible and the wrong, then a quiz settles which survivors block the merge.
+description: Use for a review chain or multi-pass MR review. One reviewer finds potential issues, fresh reviewers verify them, then a quiz settles which findings block the merge.
 argument-hint: "[MR iid | MR URL | branch]  (default: the current branch's MR)"
 disable-model-invocation: true
+metadata:
+  opencode/autoinvoke: true
 allowed-tools: Bash, Read, Write, Glob, Grep, Agent, Skill, AskUserQuestion, mcp__linear-server__get_issue
 ---
 
-Arguments: `$ARGUMENTS`
+Use the MR and any model preferences from the user's request (`$ARGUMENTS`
+in Claude Code). Default to the current branch's MR.
+
+## Run each pass in a fresh session
+
+- **OpenCode:** use `subagent` with `agent: general` and no session ID.
+  Pass 1 accepts any available chat model. Use the agent default unless the
+  user names a reviewer. Astra decides which findings survive in pass 2 and
+  again in pass 3 if needed. Resolve requested models with `opencode.models`
+  (Astra: `openai/gpt-6.3-astra`). Only set `model` when explicitly requested.
+  If the default isn't known to be Astra and no decider was specified, ask
+  the user to select Astra or another available decider before starting.
+  If a requested model is unavailable, ask for a replacement.
+  Continue on each completion notification; the next pass needs its output.
+- **Claude Code:** use a foreground `Agent` (`subagent_type: general-purpose`)
+  with `opus` for pass 1 and `fable` for passes 2–3.
 
 Each pass's prompt carries only what its step lists, nothing from this
 conversation.
 
-Work in `$S = <scratchpad>/review-chain-<iid>/`. Passes read and write files
+Use a fresh temporary directory `$S` (`mktemp -d` in OpenCode). Passes read and write files
 there, so findings stay out of this context until step 4.
 
 ## 1. Pin the MR
@@ -29,10 +46,9 @@ there, so findings stay out of this context until step 4.
   description names (title, description, acceptance criteria), and the MR's
   discussion threads, resolved or not (`glab mr view <iid> --comments`).
 
-## 2. Pass 1 — Opus finds
+## 2. Pass 1 — Find potential issues
 
-One `Agent` (`subagent_type: general-purpose`, `model: "opus"`), foreground.
-The prompt carries the code dir, `git diff <base_sha> <head_sha>` (the command,
+The prompt carries the code dir, the output path, `git diff <base_sha> <head_sha>` (the command,
 not the diff), the path to `intent.md`, and this brief:
 
 - Standards: the docs `AGENTS.md` points at for the areas the diff touches.
@@ -46,11 +62,10 @@ not the diff), the path to `intent.md`, and this brief:
   scenario (concrete inputs/state → wrong outcome)`. A finding with no
   failure scenario is a Nit. Reply with only the count per severity.
 
-## 3. Passes 2–3 — Fable weeds
+## 3. Passes 2–3 — Verify findings
 
-Each pass is one `Agent` (`subagent_type: general-purpose`, `model: "fable"`),
-foreground. Pass N reads `$S/pass-(N-1).md` and writes `$S/pass-N.md`. The
-prompt carries pass 1's three inputs, the input and output paths, the **bar**
+Pass N reads `$S/pass-(N-1).md` and writes `$S/pass-N.md`. The
+prompt carries the code dir, diff command, intent path, input and output paths, the **bar**
 below, and this brief:
 
 - Judge every finding in the input's kept list (ignore any `## Dropped`) by
