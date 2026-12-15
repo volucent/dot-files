@@ -21,9 +21,8 @@
 //   (click to open), worktree status, and usage
 //   for the session tree, today and the last 7 days, under opencode's own
 //   Context section.
-// - Middle: "Jump to my last prompt" above the prompt box. The session title at the top of that
-//   panel is hidden (opencode has no setting for it), and its MCP section is
-//   switched off in cli.json (plugin_enabled).
+// - Middle: original repo and session title above the conversation, and
+//   "Jump to my last prompt" above the prompt box.
 // - A small grey lizard at the bottom of the left panel that blinks now and then.
 // - Status file for the Hammerspoon menu bar (see hammerspoon/opencode.lua).
 import { Plugin } from "@opencode/plugin/tui"
@@ -619,7 +618,30 @@ export default Plugin.define({
       )
     }
 
-    // ---- Left panel ---------------------------------------------------------
+    // The app slot sits beside the session pane. Reserve a row in that pane
+    // so the header never covers the first message or spans either sidebar.
+    const SessionHeader = (props: { id: string; width: number }) => {
+      const repo = createMemo(() => {
+        try {
+          const project = sessionLocation(props.id)?.project
+          return project && basename(project)
+        } catch {
+          return undefined
+        }
+      })
+      const title = () => ctx.data.session.get(props.id)?.title || "New session"
+      return (
+        <box height={1} width={props.width} paddingX={2} flexDirection="row" backgroundColor={c.selected()} overflow="hidden">
+          <Show when={repo()}>
+            <text fg={c.accent()} attributes={1} flexShrink={0}>{repo()}</text>
+            <text fg={c.faint()}>{"  ·  "}</text>
+          </Show>
+          <text fg={c.text()} wrapMode="none" truncate>{title()}</text>
+        </box>
+      )
+    }
+
+    // ---- Left panel and session header --------------------------------------
     ctx.ui.slot({
       append: "app",
       render: () => {
@@ -627,11 +649,26 @@ export default Plugin.define({
         // measured position so the panel doesn't vanish for a frame, and only
         // hide it once the tab column has really gone (e.g. the home screen).
         const [box, setBox] = createSignal(lastBox)
+        const [header, setHeader] = createSignal<{ left: number; top: number; width: number }>()
+        let pane: any
         let anchor: any
         let zeroSince = 0
         const measure = () => {
           if (!anchor) return
           const next = { x: anchor.x ?? 0, y: anchor.y ?? 0 }
+          const session = currentSession() && anchor.parent?.findDescendantById?.("session-pane")
+          if (session !== pane) {
+            if (pane) pane.paddingTop = 0
+            pane = session
+            if (pane) pane.paddingTop = 1
+          }
+          if (pane?.width) {
+            const left = pane.x - next.x
+            const top = pane.y - next.y
+            const prev = header()
+            if (prev?.left !== left || prev.top !== top || prev.width !== pane.width)
+              setHeader({ left, top, width: pane.width })
+          } else if (header()) setHeader(undefined)
           if (next.x === 0 && box().x > 0) {
             zeroSince ||= Date.now()
             if (Date.now() - zeroSince < 400) return
@@ -639,11 +676,21 @@ export default Plugin.define({
           if (next.x !== box().x || next.y !== box().y) setBox((lastBox = next))
         }
         const measureTimer = setInterval(measure, 100)
-        onCleanup(() => clearInterval(measureTimer))
+        onCleanup(() => {
+          clearInterval(measureTimer)
+          if (pane) pane.paddingTop = 0
+        })
         const width = () => Math.max(0, box().x - 1)
         const height = () => Math.max(1, (ctx.renderer?.height ?? 40) - 1)
         return (
           <box position="absolute" left={0} top={0} width={1} height={1} ref={(el: any) => { anchor = el; setTimeout(measure, 0) }}>
+            <Show when={currentSession() && header()}>
+              {(bar) => (
+                <box position="absolute" left={bar().left} top={bar().top} height={1} width={bar().width}>
+                  <SessionHeader id={currentSession()!} width={bar().width} />
+                </box>
+              )}
+            </Show>
             <Show when={width() >= 16 && !pageDir()}>
               <box
                 position="absolute"
