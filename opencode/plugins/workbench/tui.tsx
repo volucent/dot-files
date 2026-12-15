@@ -208,6 +208,7 @@ function poll<T>(read: () => T, ms = REFRESH_MS): (() => { value?: T; error?: st
 
 type Row =
   | { kind: "section"; label: string }
+  | { kind: "reviewProject"; label: string; dir: string }
   | { kind: "group"; label: string; dir: string }
   | { kind: "session"; id: string; title: string; depth: number; busy: boolean; unread: boolean; model?: ModelTag; worktree: boolean }
 
@@ -238,13 +239,17 @@ function buildRows(sessions: SessionRow[], currentRoot: string, waiting: Set<str
   const input = roots.filter(needsYou)
   const review = roots.filter((s) => s.unread && !needsYou(s))
   const pinned = new Set([...input, ...review])
-  const section = (label: string, items: SessionRow[]) => {
-    if (!items.length) return
-    rows.push({ kind: "section", label: `${label} (${items.length})` })
-    for (const s of items) add(s, 0)
+  if (input.length) {
+    rows.push({ kind: "section", label: `Needs input (${input.length})` })
+    for (const s of input) add(s, 0)
   }
-  section("Needs input", input)
-  section("To review", review)
+  if (review.length) {
+    rows.push({ kind: "section", label: `To review (${review.length})` })
+    for (const [dir, items] of Map.groupBy(review, (s) => s.project)) {
+      rows.push({ kind: "reviewProject", label: basename(dir) || dir, dir })
+      for (const s of items) add(s, 1)
+    }
+  }
   const currentDir = sessions.find((s) => s.id === currentRoot)?.project
   const ordered = [...groups].sort(([a], [b]) => Number(b === currentDir) - Number(a === currentDir))
   for (const [dir, roots] of ordered) {
@@ -537,6 +542,9 @@ export default Plugin.define({
           <For each={rows()}>
             {(row) => {
               if (row.kind === "section") return <text fg={c.text()} attributes={1}>{cut(row.label, width() - 2)}</text>
+              if (row.kind === "reviewProject") {
+                return <text fg={c.accent()} onMouseUp={() => openProject(row.dir)}>{cut("  ▾ " + row.label, width() - 2)}</text>
+              }
               if (row.kind === "group") {
                 const active = () => pageDir() === row.dir
                 // Where ⌘N goes: this group's name is bright and bold.
