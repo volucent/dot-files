@@ -19,3 +19,20 @@ link() {
   ln -s "$src" "$dst"
   echo "  $dst -> $src"
 }
+
+install_agent_memory() {
+  link agents/people.md ~/.agents/people.md
+
+  # Seed fresh installs only: OpenCode settings and permissions stay local.
+  local dir="$HOME/.config/opencode" config
+  for config in "$dir/opencode.jsonc" "$dir/opencode.json"; do
+    if [ -e "$config" ] || [ -L "$config" ]; then
+      if ! grep -Fq '~/.agents/people.md' "$config"; then
+        echo "Add \"~/.agents/people.md\" to the instructions array in $config"
+      fi
+      return
+    fi
+  done
+  mkdir -p "$dir"
+  cp "$DOTFILES/opencode/opencode.example.jsonc" "$dir/opencode.jsonc"
+}

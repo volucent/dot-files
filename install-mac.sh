@@ -52,6 +52,8 @@ link zed/keymap.json ~/.config/zed/keymap.json
 link zed/tasks.json ~/.config/zed/tasks.json
 link zed/themes/umber.json ~/.config/zed/themes/umber.json
 
+install_agent_memory
+
 # opencode (UI settings + theme; opencode.jsonc stays local)
 link opencode/cli.json ~/.config/opencode/cli.json
 link opencode/themes/slate.json ~/.config/opencode/themes/slate.json
