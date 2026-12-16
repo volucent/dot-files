@@ -24,6 +24,12 @@ Slate is my favourite colour theme: a cool, low-glare slate gray with muted acce
 | Cyan | `#84a8ae` | `#8eb4b8` |
 | White | `#c5c3bb` | `#dcdad4` |
 
+### Visual reference
+
+Use this Kitty screenshot to check how Slate looks in practice. Errors, warnings and successes should stand out from ordinary text, while comments and annotations recede.
+
+![Slate in Kitty showing normal and bright terminal colours in logs, code and diffs](slate-terminal.png)
+
 ## Fonts
 
 Both are designed for low-vision readers. Copies live in [fonts/](../fonts).
