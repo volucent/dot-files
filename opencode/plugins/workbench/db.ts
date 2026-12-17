@@ -165,6 +165,40 @@ export function sessionLocation(id: string): { directory: string; project: strin
     .get(id) as any
 }
 
+// Cleanup must include archived children and sessions outside the visible tree.
+export function cleanupFamily(id: string) {
+  return open().query(
+    `with recursive family(id) as (
+       select ?1 union select s.id from session_v2 s join family f on s.parent_id = f.id
+     )
+     select s.id, s.title, s.project_id as projectID, s.directory, ${PROJECT_DIR} as project,
+            coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0)
+              or exists(select 1 from session_inbox where session_id = s.id)
+              or exists(select 1 from job where session_id = s.id and status = 'running') as busy
+     from session_v2 s left join project p on p.id = s.project_id
+     where s.id in (select id from family) order by s.id`,
+  ).all(id) as { id: string; title: string | null; projectID: string; directory: string; project: string; busy: number }[]
+}
+
+export function otherSessionUses(directory: string, ids: string[]) {
+  return !!open().query(
+    `select 1 from session_v2 where (directory = ?1 or instr(directory, ?1 || '/') = 1)
+     and id not in (select value from json_each(?2)) limit 1`,
+  ).get(directory, JSON.stringify(ids))
+}
+
+// Only trust tool metadata, never paths mentioned in prompts or command output.
+export function sessionArtifacts(ids: string[]) {
+  return open().query(
+    `select distinct s.project_id as projectID, json_extract(data, '$.state.metadata.outputPath') as output,
+            json_extract(data, '$.state.metadata.shellID') as shell
+     from session_part p join session_v2 s on s.id = p.session_id
+     where session_id in (select value from json_each(?1)) and type = 'tool'
+     and (json_extract(data, '$.state.metadata.outputPath') is not null
+          or json_extract(data, '$.state.metadata.shellID') is not null)`,
+  ).all(JSON.stringify(ids)) as { projectID: string; output: string | null; shell: string | null }[]
+}
+
 // The project of the session worked in most recently (roots and children
 // alike), for "new session" when no session is open.
 export function lastProject(): string | undefined {

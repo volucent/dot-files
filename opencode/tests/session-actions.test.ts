@@ -1,0 +1,106 @@
+import { afterAll, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+// Exercise the real queries and Git checks against a disposable checkout only.
+const root = realpathSync(mkdtempSync(join(tmpdir(), "workbench-test-")))
+const project = join(root, "main")
+const tree = join(root, "worktree", "abcdef", "session")
+const output = join(root, "tool-output", "tool_example")
+const previous = process.env.OPENCODE_DB
+process.env.OPENCODE_DB = join(root, "test.db")
+const db = new Database(process.env.OPENCODE_DB)
+const { cleanupSession, reviewWithAstra } = await import("../plugins/workbench/session-actions")
+afterAll(() => {
+  db.close()
+  if (previous === undefined) delete process.env.OPENCODE_DB
+  else process.env.OPENCODE_DB = previous
+  rmSync(root, { recursive: true, force: true })
+})
+
+function git(...args: string[]) {
+  execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: root, stdio: "pipe" })
+}
+
+test("cleanup requires a fresh confirmation, keeps shared files, and moves the conversation before removing its worktree", async () => {
+  git("init", project)
+  git("-C", project, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "Initial")
+  git("-C", project, "worktree", "add", "--detach", tree)
+  writeFileSync(join(tree, "scratch.txt"), "untracked")
+  mkdirSync(join(root, "tool-output"))
+  writeFileSync(output, "temporary")
+  writeFileSync(output + "2", "unrelated")
+  db.exec(`
+    create table session_v2(id, parent_id, directory, project_id default 'abcdef', title, time_busy, time_idle);
+    create table project(id, vcs, worktree);
+    create table session_inbox(session_id);
+    create table job(session_id, status);
+    create table session_part(session_id, type, data);
+  `)
+  db.run("insert into project values ('abcdef','git',?)", [project])
+  const add = (id: string, parent: string | null) =>
+    db.run("insert into session_v2(id,parent_id,directory) values (?,?,?)", [id, parent, tree])
+  add("root", null)
+  add("child", "root")
+  db.run("insert into session_part values ('child','tool',?)", [JSON.stringify({ state: { metadata: { outputPath: output } } })])
+  let confirm = () => false
+  let fail = false
+  let deleted = false
+  const ctx = {
+    client: {
+      worktree: {
+        list: () => [{ directory: tree, strategy: "git" }],
+        remove: ({ directory, force }: any) => {
+          expect(directory).toBe(tree)
+          expect(force).toBe(true)
+          expect(db.query("select id from session_v2 where directory = ?").all(tree)).toHaveLength(0)
+          if (fail) throw new Error("removal failed")
+          git("-C", project, "worktree", "remove", "--force", tree)
+        },
+      },
+      session: {
+        get: () => ({ projectID: "abcdef", location: db.query("select directory from session_v2 where id='root'").get() }),
+        move: ({ sessionID, directory }: any) => db.run("update session_v2 set directory=? where id=? or parent_id=?", [directory, sessionID, sessionID]),
+        remove: () => { deleted = true },
+      },
+    },
+    ui: { dialog: { confirm: () => confirm() }, toast: { show() {} }, router: { current: () => ({}) }, tabs: {} },
+  }
+  await cleanupSession(ctx, "root", true)
+  expect(deleted).toBe(false)
+  expect(existsSync(output)).toBe(true)
+  db.run("update session_v2 set time_busy=1 where id='child'")
+  await expect(cleanupSession(ctx, "root", true)).rejects.toThrow("finish")
+  db.run("update session_v2 set time_idle=2 where id='child'")
+  confirm = () => { add("other", null); return true }
+  await expect(cleanupSession(ctx, "root", true)).rejects.toThrow("changed")
+  expect(existsSync(tree)).toBe(true)
+  db.run("delete from session_v2 where id='other'")
+  confirm = () => true
+  fail = true
+  await expect(cleanupSession(ctx, "root", true)).rejects.toThrow("removal failed")
+  expect(deleted).toBe(false)
+  expect(db.query("select id from session_v2 where directory=?").all(tree)).toHaveLength(2)
+  fail = false
+  await cleanupSession(ctx, "root", false)
+  expect(deleted).toBe(false)
+  expect(existsSync(tree)).toBe(false)
+  expect(existsSync(output)).toBe(false)
+  expect(existsSync(output + "2")).toBe(true)
+  await cleanupSession(ctx, "root", true)
+  expect(deleted).toBe(true)
+  expect(existsSync(project)).toBe(true)
+})
+
+test("sub-review prompts a linked Astra child, never the active conversation", async () => {
+  const calls: any[] = []
+  await reviewWithAstra({ session: {
+    create: (input: any) => { calls.push(input); return { id: "child" } },
+    prompt: (input: any) => calls.push(input),
+  } }, "parent")
+  expect(calls[0]).toMatchObject({ parentID: "parent", model: { providerID: "openai", id: "gpt-6.3-astra" } })
+  expect(calls[1].sessionID).toBe("child")
+})

@@ -35,6 +35,7 @@ import { modelTag, type ModelTag } from "./model"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadTitled, markTitled, reviewTitle } from "./titles"
 import { loadSettings, saveSettings, type Settings } from "./settings"
+import { cleanupSession, reviewWithAstra } from "./session-actions"
 import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, installFinderLinks, openLocal, type Remote, type Review } from "./links"
 import { sessionTree, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, recentRoots, type SessionRow, type Subagent, type Usage } from "./db"
 
@@ -366,31 +367,25 @@ export default Plugin.define({
     retitle()
     const retitleTimer = setInterval(retitle, 3000)
 
-    // Delete: hover a row to show ×, click it once to arm (row turns red,
-    // × becomes "del?"), click again within 4s to delete the session and its
-    // subsessions, the same two-press confirm as opencode's session list.
+    // List and conversation actions share the same confirmation and cleanup.
     const [hovered, setHovered] = createSignal("")
-    const [armed, setArmed] = createSignal("")
-    let disarm: ReturnType<typeof setTimeout> | undefined
-    const deleteSession = async (id: string, title: string, after: () => void) => {
-      if (armed() !== id) {
-        setArmed(id)
-        clearTimeout(disarm)
-        disarm = setTimeout(() => setArmed(""), 4000)
-        return
-      }
-      setArmed("")
+    const [acting, setActing] = createSignal(false)
+    const sessionAction = async (id: string | undefined, action: "clean" | "delete" | "review", after?: () => void) => {
+      if (!id || acting()) return
+      setActing(true)
       try {
-        const current = currentSession()
-        const viewingIt = current === id || (current && ctx.data.session.root?.(current) === id)
-        ctx.ui.tabs.close?.(id)
-        if (viewingIt) ctx.ui.router.navigate({ type: "home" })
-        await ctx.client.session.remove({ sessionID: id })
-        ctx.ui.toast?.show?.({ message: `Deleted "${title}"` })
+        if (action === "review") {
+          await reviewWithAstra(ctx.client, id)
+          toast("Astra sub-review started. Findings will return here.")
+        } else {
+          await cleanupSession(ctx, id, action === "delete")
+          after?.()
+        }
       } catch (e: any) {
-        ctx.ui.toast?.show?.({ message: `Failed to delete session: ${e?.message ?? e}`, variant: "error" })
+        toast(`Session action failed: ${e?.message ?? e}`, "error")
+      } finally {
+        setActing(false)
       }
-      after()
     }
 
     // ---- New session, in a worktree unless opted out ------------------------
@@ -576,11 +571,8 @@ export default Plugin.define({
               const current = () => row.id === currentSession()
               const needsInput = () => waiting().has(row.id)
               const mark = () => (needsInput() ? "! " : row.busy ? "● " : row.unread ? "◆ " : row.depth ? "└ " : row.worktree ? "⎇ " : "· ")
-              const isArmed = () => armed() === row.id
-              const fg = () => (isArmed() || needsInput() ? c.attention() : row.busy ? c.busy() : row.unread ? c.accent() : current() ? c.text() : c.muted())
-              // The delete button sits at the row's left edge, over the
-              // indent: "×" on hover, "del?" once armed.
-              const button = () => (isArmed() ? "del? " : hovered() === "tree:" + row.id ? "× " : "")
+              const fg = () => (needsInput() ? c.attention() : row.busy ? c.busy() : row.unread ? c.accent() : current() ? c.text() : c.muted())
+              const button = () => (hovered() === "tree:" + row.id ? "× " : "")
               const lead = () => {
                 const full = indent + mark()
                 return button() ? full.slice(Math.min(button().length, full.length - 2)) : full
@@ -599,10 +591,9 @@ export default Plugin.define({
                     if (!row.id) return
                     const left = rowEl?.x ?? 0
                     if (button() && typeof e?.x === "number" && e.x < left + button().length) {
-                      deleteSession(row.id, row.title, tree.refresh)
+                      void sessionAction(row.id, "delete", tree.refresh)
                       return
                     }
-                    setArmed("")
                     ctx.ui.router.navigate({ type: "session", sessionID: row.id })
                   }}
                 >
@@ -814,11 +805,10 @@ export default Plugin.define({
                     if (entry.kind === "bucket") return <text fg={c.accent()}>{entry.label}</text>
                     const s = () => sessions()[entry.index]
                     const selected = () => sel() === entry.index
-                    const isArmed = () => armed() === s()?.id
-                    const button = () => (isArmed() ? "del? " : hovered() === "page:" + s()?.id ? "× " : "")
+                    const button = () => (hovered() === "page:" + s()?.id ? "× " : "")
                     const needsInput = () => waiting().has(s()?.id)
                     const mark = () => (needsInput() ? "! " : s()?.busy ? "● " : s()?.unread ? "◆ " : s() && s()!.directory !== directory() ? "⎇ " : "  ")
-                    const fg = () => (isArmed() || needsInput() ? c.attention() : s()?.busy ? c.busy() : s()?.unread ? c.accent() : selected() ? c.text() : c.muted())
+                    const fg = () => (needsInput() ? c.attention() : s()?.busy ? c.busy() : s()?.unread ? c.accent() : selected() ? c.text() : c.muted())
                     const tag = () => modelTag(s()?.modelID, s()?.providerID)
                     let rowEl: any
                     return (
@@ -833,10 +823,9 @@ export default Plugin.define({
                           const row = s()
                           if (!row) return
                           if (button() && typeof e?.x === "number" && e.x < (rowEl?.x ?? 0) + button().length) {
-                            deleteSession(row.id, row.title ?? "", list.refresh)
+                            void sessionAction(row.id, "delete", list.refresh)
                             return
                           }
-                          setArmed("")
                           open(entry.index)
                         }}
                       >
@@ -1077,15 +1066,36 @@ export default Plugin.define({
       },
     })
 
-    // ---- Middle: jump to my last prompt --------------------------------------
-    // A row above the prompt box; runs opencode's own "last user message"
-    // command (alt+end), which scrolls the session to it.
+    // ---- Conversation actions above the prompt -----------------------------
     ctx.ui.slot({
       append: "session.composer.top",
       render: () => {
         const [hover, setHover] = createSignal(false)
         return (
-          <box height={1} flexDirection="row" justifyContent="flex-end">
+          <box flexDirection="row" flexWrap="wrap" columnGap={1}>
+            <For each={["review", "clean", "delete"] as const}>
+              {(action) => {
+                const [over, setOver] = createSignal(false)
+                const label = { review: "Astra sub-review", clean: "Clean up", delete: "Delete session" }[action]
+                return (
+                  <box
+                    height={1}
+                    paddingX={1}
+                    backgroundColor={over() ? c.selected() : c.bg()}
+                    onMouseOver={() => setOver(true)}
+                    onMouseOut={() => setOver(false)}
+                    onMouseUp={(e: any) => {
+                      if (e.button === 0) void sessionAction(currentSession(), action)
+                    }}
+                  >
+                    <text attributes={1} fg={acting() ? c.faint() : action === "delete" ? c.attention() : action === "review" ? c.accent() : c.text()}>
+                      {label}
+                    </text>
+                  </box>
+                )
+              }}
+            </For>
+            <box flexGrow={1} />
             <box
               paddingLeft={1}
               onMouseOver={() => setHover(true)}
@@ -1154,7 +1164,6 @@ export default Plugin.define({
       clearInterval(retitleTimer)
       if (typeof stopRoute === "function") stopRoute()
       if (typeof stopCommands === "function") stopCommands()
-      clearTimeout(disarm)
       if (typeof stopListen === "function") stopListen()
       rmSync(file, { force: true })
     }
