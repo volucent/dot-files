@@ -1072,15 +1072,16 @@ export default Plugin.define({
       render: () => {
         const [hover, setHover] = createSignal(false)
         return (
-          <box flexDirection="row" flexWrap="wrap" columnGap={1}>
+          <box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={2} rowGap={1} paddingBottom={1}>
             <For each={["review", "clean", "delete"] as const}>
               {(action) => {
                 const [over, setOver] = createSignal(false)
                 const label = { review: "Astra sub-review", clean: "Clean up", delete: "Delete session" }[action]
                 return (
                   <box
-                    height={1}
-                    paddingX={1}
+                    height={3}
+                    justifyContent="center"
+                    paddingX={2}
                     backgroundColor={over() ? c.selected() : c.bg()}
                     onMouseOver={() => setOver(true)}
                     onMouseOut={() => setOver(false)}
