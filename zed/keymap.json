@@ -216,6 +216,7 @@
     "context": "Editor",
     "bindings": {
       "cmd-alt-g h": "git::FileHistory",
+      "cmd-alt-shift-c": "editor::CopyPermalinkToLine",
 
       // u = usages, r = rename (instead of alt-f7 / shift-f6).
       "cmd-alt-u": "editor::FindAllReferences",
