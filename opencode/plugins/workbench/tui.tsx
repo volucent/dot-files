@@ -1079,8 +1079,7 @@ export default Plugin.define({
                 const label = { review: "Astra sub-review", clean: "Clean up", delete: "Delete session" }[action]
                 return (
                   <box
-                    height={3}
-                    justifyContent="center"
+                    height={1}
                     paddingX={2}
                     backgroundColor={over() ? c.selected() : c.bg()}
                     onMouseOver={() => setOver(true)}
