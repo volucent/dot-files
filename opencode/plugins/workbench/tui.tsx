@@ -1072,25 +1072,29 @@ export default Plugin.define({
       render: () => {
         const [hover, setHover] = createSignal(false)
         return (
-          <box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={2} rowGap={1} paddingBottom={1}>
+          <box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={2}>
             <For each={["review", "clean", "delete"] as const}>
               {(action) => {
                 const [over, setOver] = createSignal(false)
                 const label = { review: "Astra sub-review", clean: "Clean up", delete: "Delete session" }[action]
+                const fill = () => over() ? c.selected() : c.bg()
+                const width = label.length + 4
+                // Quarter blocks add a thin edge while leaving the rest of each row clear.
                 return (
                   <box
-                    height={1}
-                    paddingX={2}
-                    backgroundColor={over() ? c.selected() : c.bg()}
+                    width={width}
+                    height={3}
                     onMouseOver={() => setOver(true)}
                     onMouseOut={() => setOver(false)}
                     onMouseUp={(e: any) => {
                       if (e.button === 0) void sessionAction(currentSession(), action)
                     }}
                   >
-                    <text attributes={1} fg={acting() ? c.faint() : action === "delete" ? c.attention() : action === "review" ? c.accent() : c.text()}>
-                      {label}
+                    <text selectable={false} fg={fill()}>{"▂".repeat(width)}</text>
+                    <text selectable={false} bg={fill()} attributes={1} fg={acting() ? c.faint() : action === "delete" ? c.attention() : action === "review" ? c.accent() : c.text()}>
+                      {`  ${label}  `}
                     </text>
+                    <text selectable={false} fg={fill()}>{"\u{1FB82}".repeat(width)}</text>
                   </box>
                 )
               }}
