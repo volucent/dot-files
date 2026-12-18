@@ -369,6 +369,22 @@ export default Plugin.define({
 
     // List and conversation actions share the same confirmation and cleanup.
     const [hovered, setHovered] = createSignal("")
+    // Opening on mouse-down makes the same click's release dismiss the dialog.
+    // Require a press and release on the same ×, even if the list refreshed.
+    const rowDelete = (after: () => void) => {
+      let pressed: string | undefined
+      return {
+        press(id: string) { pressed = id },
+        cancel() { pressed = undefined },
+        release(id: string | undefined, e: any) {
+          const match = pressed && pressed === id
+          pressed = undefined
+          if (!match || e.button !== 0) return
+          e.stopPropagation()
+          void sessionAction(id, "delete", after)
+        },
+      }
+    }
     type SessionAction = "clean" | "delete" | "review"
     const [acting, setActing] = createSignal(new Map<string, { action: SessionAction; checking: boolean }>())
     const sessionAction = async (id: string | undefined, action: SessionAction, after?: () => void) => {
@@ -589,41 +605,39 @@ export default Plugin.define({
               const needsInput = () => waiting().has(row.id)
               const mark = () => (needsInput() ? "! " : row.busy ? "● " : row.unread ? "◆ " : row.depth ? "└ " : row.worktree ? "⎇ " : "· ")
               const fg = () => (needsInput() ? c.attention() : row.busy ? c.busy() : row.unread ? c.accent() : current() ? c.text() : c.muted())
-              const button = () => (hovered() === "tree:" + row.id ? "× " : "")
-              const lead = () => {
-                const full = indent + mark()
-                return button() ? full.slice(Math.min(button().length, full.length - 2)) : full
-              }
+              const button = () => hovered() === "tree:" + row.id
+              const lead = () => indent.slice(2) + mark()
               // opentui delivers the click to the row, not to the button
               // inside it, so the row checks whether it landed on the button.
               let rowEl: any
+              const del = rowDelete(tree.refresh)
+              const onDelete = (e: any) => button() && e.x >= rowEl.x && e.x < rowEl.x + 2
               return (
                 <box
                   ref={(el: any) => (rowEl = el)}
                   height={1}
                   flexDirection="row"
                   onMouseOver={() => setHovered("tree:" + row.id)}
-                  onMouseOut={() => hovered() === "tree:" + row.id && setHovered("")}
+                  onMouseOut={() => {
+                    del.cancel()
+                    if (hovered() === "tree:" + row.id) setHovered("")
+                  }}
                   onMouseDown={(e: any) => {
-                    if (!row.id) return
-                    const left = rowEl?.x ?? 0
-                    if (button() && typeof e?.x === "number" && e.x < left + button().length) {
-                      void sessionAction(row.id, "delete", tree.refresh)
-                      return
-                    }
+                    if (!row.id || e.button !== 0) return
+                    if (onDelete(e)) return del.press(row.id)
                     ctx.ui.router.navigate({ type: "session", sessionID: row.id })
                   }}
+                  onMouseUp={(e: any) => del.release(onDelete(e) ? row.id : undefined, e)}
                 >
                   <box flexDirection="row" height={1} flexGrow={1}>
-                    <Show when={button()}>
-                      <text fg={c.attention()}>{button()}</text>
-                    </Show>
+                    {/* Keep the hit target mounted: replacing it on hover fires mouse-out. */}
+                    <text width={2} selectable={false} fg={c.attention()}>{button() ? "× " : "  "}</text>
                     <text fg={fg()}>{lead()}</text>
                     <text fg={row.model ? (PROVIDER_COLOR[row.model.provider] ?? OTHER_PROVIDER) : c.faint()}>
                       {(row.model?.tag ?? "").padEnd(3) + " "}
                     </text>
                     <text fg={fg()} attributes={current() ? 1 : 0}>
-                      {cut(row.title, width() - 2 - (button().length + lead().length) - 4)}
+                      {cut(row.title, width() - 2 - (2 + lead().length) - 4)}
                     </text>
                   </box>
                 </box>
@@ -828,6 +842,8 @@ export default Plugin.define({
                     const fg = () => (needsInput() ? c.attention() : s()?.busy ? c.busy() : s()?.unread ? c.accent() : selected() ? c.text() : c.muted())
                     const tag = () => modelTag(s()?.modelID, s()?.providerID)
                     let rowEl: any
+                    const del = rowDelete(list.refresh)
+                    const onDelete = (e: any) => button() && e.x >= rowEl.x && e.x < rowEl.x + button().length
                     return (
                       <box
                         ref={(el: any) => (rowEl = el)}
@@ -835,19 +851,19 @@ export default Plugin.define({
                         flexDirection="row"
                         backgroundColor={selected() ? c.selected() : undefined}
                         onMouseOver={() => { setHovered("page:" + s()?.id); setSel(entry.index) }}
-                        onMouseOut={() => hovered() === "page:" + s()?.id && setHovered("")}
+                        onMouseOut={() => {
+                          del.cancel()
+                          if (hovered() === "page:" + s()?.id) setHovered("")
+                        }}
                         onMouseDown={(e: any) => {
                           const row = s()
-                          if (!row) return
-                          if (button() && typeof e?.x === "number" && e.x < (rowEl?.x ?? 0) + button().length) {
-                            void sessionAction(row.id, "delete", list.refresh)
-                            return
-                          }
+                          if (!row || e.button !== 0) return
+                          if (onDelete(e)) return del.press(row.id)
                           open(entry.index)
                         }}
+                        onMouseUp={(e: any) => del.release(onDelete(e) ? s()?.id : undefined, e)}
                       >
-                        <text fg={c.attention()}>{button() || ""}</text>
-                        <text fg={fg()}>{button() ? "" : mark()}</text>
+                        <text width={2} selectable={false} fg={button() ? c.attention() : fg()}>{button() || mark()}</text>
                         <text fg={tag() ? (PROVIDER_COLOR[tag()!.provider] ?? OTHER_PROVIDER) : c.faint()}>
                           {(tag()?.tag ?? "").padEnd(3) + " "}
                         </text>
