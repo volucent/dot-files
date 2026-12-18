@@ -4,7 +4,7 @@
 --   ◷ N   timed runs, including the gaps between passes
 --   ◇     nothing running
 -- Click for the list, today's token usage and a shortcut to Ghostty.
--- Notifies when a session starts waiting for you and when a top-level session finishes.
+-- Only notify when a session starts waiting for input.
 --
 -- Sources, all local: opencode's database (read-only, for working sessions and
 -- usage) and the status files the opencode "workbench" plugin writes for each
@@ -30,7 +30,7 @@ local YELLOW = { red = 0.75, green = 0.68, blue = 0.53 } -- Slate yellow
 
 local menu = hs.menubar.new(true, "opencode")
 local state = { waiting = {}, working = {}, today = nil }
-local seenWaiting, seenWorking = {}, {}
+local seenWaiting = {}
 
 local function nowMs() return math.floor(hs.timer.secondsSinceEpoch() * 1000) end
 
@@ -75,8 +75,8 @@ end
 
 local function readWorking()
   local working = {}
-  -- Keep a timed run present between passes, so only the final idle transition
-  -- notifies. The 6h stale-process cutoff applies to ordinary turns only.
+  -- Keep timed runs visible between passes. The 6h stale-process cutoff
+  -- applies to ordinary turns only.
   local rows = sql(string.format([[
     select s.id, coalesce(s.title, 'New session') as title,
            r.id is not null as iterating, coalesce(w.running, 0) as workers
@@ -168,12 +168,7 @@ local function tick()
   for id, title in pairs(state.waiting) do
     if not seenWaiting[id] then notify("opencode needs you", title) end
   end
-  for id, s in pairs(seenWorking) do
-    if not state.working[id] and not id:match("^ses_hive_") then
-      notify("opencode finished", s.title)
-    end
-  end
-  seenWaiting, seenWorking = state.waiting, state.working
+  seenWaiting = state.waiting
   render()
 end
 

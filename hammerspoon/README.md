@@ -4,9 +4,9 @@ App hotkeys, a key-usage counter and opencode status in the menu bar. `install-m
 
 ## opencode menu bar
 
-`opencode.lua` shows `! N` (red) for sessions waiting for you, `● N` for sessions working, and `◇` when nothing runs. Click it for the list, today's tokens and a shortcut to Ghostty. It notifies when a session starts waiting and when a top-level session finishes, except for routine Hive completions.
+`opencode.lua` shows `! N` (red) for sessions waiting for you, `● N` for sessions working, and `◇` when nothing runs. Click it for the list, today's tokens and a shortcut to Ghostty. Hammerspoon only sends a session notification when input is needed.
 
-Hive sessions (`ses_hive_` IDs) stay visible in the menu. The `quiet-hive` CLI plugin applies the same completion filter to OpenCode sounds and notifications. Keep `-opencode.notifications` and `./quiet-hive` together in `cli.json` so only one notifier runs. Questions, permission requests and errors still use normal OpenCode alerts.
+Hive sessions (`ses_hive_` IDs) stay visible in the menu. The `quiet-hive` CLI plugin separately filters OpenCode's own completion sounds and notifications. Keep `-opencode.notifications` and `./quiet-hive` together in `cli.json` so only one CLI notifier runs. Questions, permission requests and errors still use normal OpenCode alerts.
 
 **◷ Timed runs** stay in Working between iterations. The clock in the session header shows the scheduled end in local time. Intermediate successes skip completion alerts and **To review**. The final result follows the normal rules.
 
