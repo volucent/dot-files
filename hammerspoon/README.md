@@ -12,6 +12,8 @@ Hive sessions (`ses_hive_` IDs) stay visible in the menu. The `quiet-hive` CLI p
 
 The [schedule query](../opencode/plugins/workbench/iterations.sql) recognises active repeating automations with an expiry and batches of scheduled prompts created within a minute of each other, including a separate final check-in. A single reminder or an ongoing subscription doesn't mute a conversation.
 
+Parallel builds count as one conversation. `●3` means three active subagents (`◷3` during a timed run). The parent stays out of **To review** while workers run or their replies are queued. Click **Subagents** in the sidebar to search all workers, and **← Parent** in a child’s header to go back. Routine child completions are silent.
+
 `hive.lua` checks the local Hive coordinator every ten seconds for the `hive` workspace. One Chief of Staff banner and sound announces each new human checkpoint or completed assignment. Clicking it opens Ghostty. Run `bun run hive inbox hive` for decisions or `bun run hive issue show hive ISSUE` for results. The first successful check skips old completions. Hammerspoon remembers announced checkpoints across reloads.
 
 - Working sessions and usage come from opencode's database, read-only.

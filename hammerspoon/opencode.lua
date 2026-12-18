@@ -14,9 +14,15 @@ local M = {}
 local HOME = os.getenv("HOME")
 local DB = HOME .. "/.local/share/opencode/opencode.db"
 local STATUS_DIR = HOME .. "/.local/state/opencode-workbench"
-local schedule = io.open(HOME .. "/.config/opencode/plugins/workbench/iterations.sql")
-local iterations = schedule and schedule:read("*a") or "select null as id where 0"
-if schedule then schedule:close() end
+local function workbenchQuery(name)
+  local file = io.open(HOME .. "/.config/opencode/plugins/workbench/" .. name .. ".sql")
+  if not file then return "select null as id, 0 as running, 0 as queued where 0" end
+  local query = file:read("*a")
+  file:close()
+  return query
+end
+local iterations = workbenchQuery("iterations")
+local workers = workbenchQuery("workers")
 local POLL_SECONDS = 3
 local STALE_MS = 10000 -- status files older than this belong to closed windows
 local RED = { red = 0.69, green = 0.5, blue = 0.5 }     -- Slate red
@@ -72,13 +78,13 @@ local function readWorking()
   -- Keep a timed run present between passes, so only the final idle transition
   -- notifies. The 6h stale-process cutoff applies to ordinary turns only.
   local rows = sql(string.format([[
-    select s.id, coalesce(s.title, 'New session') as title, s.parent_id as parent,
-           r.id is not null as iterating
-    from session_v2 s left join (%s) r on r.id = s.id
-    where s.time_archived is null and (r.id is not null or
+    select s.id, coalesce(s.title, 'New session') as title,
+           r.id is not null as iterating, coalesce(w.running, 0) as workers
+    from session_v2 s left join (%s) r on r.id = s.id left join (%s) w on w.id = s.id
+    where s.time_archived is null and s.parent_id is null and (r.id is not null or w.running > 0 or w.queued or
       (coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) and s.time_busy > %d))]],
-    iterations, nowMs() - 6 * 3600 * 1000))
-  for _, r in ipairs(rows) do working[r.id] = { title = r.title, parent = r.parent, iterating = r.iterating == 1 } end
+    iterations, workers, nowMs() - 6 * 3600 * 1000))
+  for _, r in ipairs(rows) do working[r.id] = { title = r.title, workers = r.workers, iterating = r.iterating == 1 } end
   return working
 end
 
@@ -133,7 +139,8 @@ local function buildMenu()
   for _, title in pairs(state.waiting) do table.insert(waiting, { title = "! " .. title, fn = focusGhostty }) end
   for id, s in pairs(state.working) do
     if not state.waiting[id] then
-      table.insert(working, { title = (s.iterating and "◷ " or s.parent and "    └ " or "● ") .. s.title, fn = focusGhostty })
+      local count = s.workers > 0 and string.format(" · %d running", s.workers) or ""
+      table.insert(working, { title = (s.iterating and "◷ " or "● ") .. s.title .. count, fn = focusGhostty })
     end
   end
   section("Waiting for you", waiting)
@@ -162,7 +169,7 @@ local function tick()
     if not seenWaiting[id] then notify("opencode needs you", title) end
   end
   for id, s in pairs(seenWorking) do
-    if not state.working[id] and not s.parent and not id:match("^ses_hive_") then
+    if not state.working[id] and not id:match("^ses_hive_") then
       notify("opencode finished", s.title)
     end
   end

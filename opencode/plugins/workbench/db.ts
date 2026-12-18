@@ -21,6 +21,17 @@ function open(): Database {
 const PROJECT_DIR = `case when p.vcs = 'git' and p.worktree <> '/' then p.worktree else s.directory end`
 
 const ITERATIONS = readFileSync(new URL("./iterations.sql", import.meta.url), "utf8")
+const WORKERS = readFileSync(new URL("./workers.sql", import.meta.url), "utf8")
+
+// Use the same state for the review queue and completion sounds, even when
+// the TUI hasn't loaded all children (or their children) into its live store.
+export function quietCompletion(id: string): boolean {
+  return !!open().query(
+    `select 1 from session_v2 s left join (${WORKERS}) w on w.id = s.id
+     where s.id = ?1 and (s.parent_id is not null or w.running > 0 or w.queued
+       or s.id in (select id from (${ITERATIONS})))`,
+  ).get(id)
+}
 
 // A child finishing a pass should be as quiet as the parent running it.
 export function iterationUntil(id: string): number | undefined {
@@ -41,6 +52,11 @@ const UNREAD = `s.parent_id is null and s.id not glob 'ses_hive_*'
   and s.time_idle >= coalesce(s.time_busy, 0)
   and s.idle_outcome in ('succeeded', 'failed')`
 
+const FAMILY_STATUS = `(${UNREAD} and (s.idle_outcome = 'failed' or
+    (r.id is null and not coalesce(w.running, 0) and not coalesce(w.queued, 0)))) as unread,
+  r.id is not null as iterating, coalesce(w.running, 0) as workers,
+  (coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) or w.running > 0 or w.queued) as busy`
+
 export type SessionRow = {
   id: string
   parentID: string | null
@@ -51,6 +67,7 @@ export type SessionRow = {
   busy: boolean
   unread: boolean
   iterating: boolean
+  workers: number
   modelID?: string
   providerID?: string
 }
@@ -63,7 +80,7 @@ export function sessionTree(rootLimit: number, pinnedRoot = "", waiting = new Se
          select id, parent_id from session_v2 where id in (select value from json_each(?3))
          union
          select s.id, s.parent_id from session_v2 s join prompts p on s.id = p.parent_id
-       ), runs as (${ITERATIONS}), roots as (
+       ), runs as (${ITERATIONS}), workers as (${WORKERS}), roots as (
          select id from (
            select id from session_v2
            where parent_id is null and time_archived is null
@@ -71,14 +88,14 @@ export function sessionTree(rootLimit: number, pinnedRoot = "", waiting = new Se
          )
          union select ?2
          union select id from runs
+         union select id from workers where running > 0 or queued
          union select s.id from session_v2 s where s.time_archived is null and ${UNREAD}
        )
        select s.id, s.parent_id as parentID, s.directory, ${PROJECT_DIR} as project, s.title,
-               (${UNREAD} and (r.id is null or s.idle_outcome = 'failed')) as unread,
-               r.id is not null as iterating,
-              s.time_updated as updated, coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) as busy,
+               ${FAMILY_STATUS}, s.time_updated as updated,
               json_extract(s.model, '$.id') as modelID, json_extract(s.model, '$.providerID') as providerID
        from session_v2 s left join project p on p.id = s.project_id left join runs r on r.id = s.id
+       left join workers w on w.id = s.id
        where s.time_archived is null
          and (s.id in (select id from roots) or s.id in (select id from prompts))
        order by s.time_updated desc`,
@@ -150,6 +167,7 @@ export type ProjectSession = {
   busy: boolean
   unread: boolean
   iterating: boolean
+  workers: number
   modelID?: string
   providerID?: string
   children: number
@@ -161,13 +179,12 @@ export function projectSessions(directory: string): ProjectSession[] {
   const rows = open()
     .query(
        `select s.id, s.directory, s.title, s.time_created as created, s.time_updated as updated,
-              (${UNREAD} and (r.id is null or s.idle_outcome = 'failed')) as unread,
-              r.id is not null as iterating,
-              coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) as busy,
+              ${FAMILY_STATUS},
               json_extract(s.model, '$.id') as modelID, json_extract(s.model, '$.providerID') as providerID,
-              (select count(*) from session_v2 c where c.parent_id = s.id and c.time_archived is null) as children,
+              coalesce(w.total, 0) as children,
               coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) as tokens
        from session_v2 s left join project p on p.id = s.project_id left join (${ITERATIONS}) r on r.id = s.id
+       left join (${WORKERS}) w on w.id = s.id
        where ${PROJECT_DIR} = ?1 and s.parent_id is null and s.time_archived is null
        order by s.time_updated desc`,
     )
@@ -274,7 +291,8 @@ export function subagents(rootID: string): Subagent[] {
        )
        select s.id, t.depth, s.title, s.agent, s.time_created as created,
               coalesce(s.time_busy, s.time_created) as busySince, coalesce(s.time_idle, 0) as idleAt,
-              coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) as busy, s.idle_outcome as outcome
+              (coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0)
+                or exists (select 1 from session_inbox where session_id = s.id)) as busy, s.idle_outcome as outcome
        from tree t join session_v2 s on s.id = t.id
        order by s.time_created`,
     )

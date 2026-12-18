@@ -211,7 +211,7 @@ type Row =
   | { kind: "section"; label: string }
   | { kind: "reviewProject"; label: string; dir: string }
   | { kind: "group"; label: string; dir: string }
-  | { kind: "session"; id: string; title: string; depth: number; busy: boolean; unread: boolean; iterating: boolean; model?: ModelTag; worktree: boolean }
+  | { kind: "session"; id: string; title: string; depth: number; busy: boolean; unread: boolean; iterating: boolean; workers: number; model?: ModelTag; worktree: boolean }
 
 // Subsessions are hidden unless they wait for your input (a permission or a
 // question), or lead to one that does. Roots always show.
@@ -232,7 +232,7 @@ function buildRows(sessions: SessionRow[], currentRoot: string, waiting: Set<str
   const needsYou = (s: SessionRow): boolean => waiting.has(s.id) || (byParent.get(s.id) ?? []).some(needsYou)
   const rows: Row[] = []
   const add = (s: SessionRow, depth: number) => {
-    rows.push({ kind: "session", id: s.id, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, unread: s.unread, iterating: s.iterating, model: modelTag(s.modelID, s.providerID), worktree: s.directory !== s.project })
+    rows.push({ kind: "session", id: s.id, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, unread: s.unread, iterating: s.iterating, workers: s.workers, model: modelTag(s.modelID, s.providerID), worktree: s.directory !== s.project })
     for (const k of byParent.get(s.id) ?? []) if (needsYou(k)) add(k, depth + 1)
   }
   // Pin actionable sessions above the project cutoff, with prompts first.
@@ -256,7 +256,7 @@ function buildRows(sessions: SessionRow[], currentRoot: string, waiting: Set<str
   for (const [dir, roots] of ordered) {
     rows.push({ kind: "group", label: basename(dir) || dir, dir })
     const shown = roots.filter((r) => !pinned.has(r)).slice(0, 6)
-    for (const r of roots) if ((r.id === currentRoot || r.iterating) && !pinned.has(r) && !shown.includes(r)) shown.push(r)
+    for (const r of roots) if ((r.id === currentRoot || r.iterating || r.workers) && !pinned.has(r) && !shown.includes(r)) shown.push(r)
     for (const r of shown) add(r, 0)
   }
   return rows
@@ -603,7 +603,12 @@ export default Plugin.define({
               const indent = "  ".repeat(row.depth + 1)
               const current = () => row.id === currentSession()
               const needsInput = () => waiting().has(row.id)
-              const mark = () => (needsInput() ? "! " : row.iterating && !row.unread ? "◷ " : row.busy ? "● " : row.unread ? "◆ " : row.depth ? "└ " : row.worktree ? "⎇ " : "· ")
+              const mark = () => {
+                if (needsInput()) return "! "
+                if (row.unread) return "◆ "
+                if (row.iterating || row.busy) return `${row.iterating ? "◷" : "●"}${row.workers || ""} `
+                return row.depth ? "└ " : row.worktree ? "⎇ " : "· "
+              }
               const fg = () => (needsInput() ? c.attention() : row.busy ? c.busy() : row.unread ? c.accent() : current() ? c.text() : c.muted())
               const button = () => hovered() === "tree:" + row.id
               const lead = () => indent.slice(2) + mark()
@@ -660,9 +665,13 @@ export default Plugin.define({
         }
       })
       const title = () => ctx.data.session.get(props.id)?.title || "New session"
+      const parent = () => ctx.data.session.get(props.id)?.parentID
       const deadline = poll(() => iterationUntil(props.id))
       return (
         <box height={1} width={props.width} paddingX={2} flexDirection="row" backgroundColor={c.selected()} overflow="hidden">
+          <Show when={parent()}>
+            {(id) => <text fg={c.accent()} flexShrink={0} onMouseUp={() => ctx.ui.router.navigate({ type: "session", sessionID: id() })}>← Parent  ·  </text>}
+          </Show>
           <Show when={deadline().value}>
             {(until) => <text fg={c.busy()} flexShrink={0}>{`◷ until ${new Date(until()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}  ·  `}</text>}
           </Show>
@@ -809,8 +818,8 @@ export default Plugin.define({
           else if (name === "home" || name === "g") move(0)
           else if (name === "return" || name === "enter") open(sel())
         })
-        const info = (s: { children: number; updated: number }) =>
-          `${s.children ? `${s.children} sub` : ""}`.padStart(7) + "  " + ago(s.updated).padStart(8)
+        const info = (s: { children: number; workers: number; updated: number }) =>
+          (s.workers ? `● ${s.workers}` : s.children ? `${s.children} sub` : "").padStart(7) + "  " + ago(s.updated).padStart(8)
         return (
           <box flexDirection="row" width={screenW()} height={screenH()}>
             <box width={leftW()} height={screenH()} backgroundColor={c.bg()} paddingLeft={1} flexDirection="column">
@@ -842,7 +851,7 @@ export default Plugin.define({
                     const selected = () => sel() === entry.index
                     const button = () => (hovered() === "page:" + s()?.id ? "× " : "")
                     const needsInput = () => waiting().has(s()?.id)
-                    const mark = () => (needsInput() ? "! " : s()?.iterating && !s()?.unread ? "◷ " : s()?.busy ? "● " : s()?.unread ? "◆ " : s() && s()!.directory !== directory() ? "⎇ " : "  ")
+                    const mark = () => (needsInput() ? "! " : s()?.unread ? "◆ " : s()?.iterating ? "◷ " : s()?.busy ? "● " : s() && s()!.directory !== directory() ? "⎇ " : "  ")
                     const fg = () => (needsInput() ? c.attention() : s()?.busy ? c.busy() : s()?.unread ? c.accent() : selected() ? c.text() : c.muted())
                     const tag = () => modelTag(s()?.modelID, s()?.providerID)
                     let rowEl: any
@@ -901,13 +910,18 @@ export default Plugin.define({
         </box>
       )
     }
+    const workerMark = (s: Subagent): string => {
+      if (waiting().has(s.id)) return "!"
+      if (s.busy) return "●"
+      if (s.outcome === "failed") return "✗"
+      if (s.outcome === "interrupted") return "■"
+      return s.outcome === "succeeded" ? "✓" : "·"
+    }
     // One subagent: its state mark, title and how long it ran or has run so
     // far. Click to open it.
     const SubagentLine = (props: { s: Subagent; now: number; viewing: boolean }) => {
       const [hover, setHover] = createSignal(false)
       const needsYou = () => waiting().has(props.s.id)
-      const mark = () =>
-        needsYou() ? "! " : props.s.busy ? "● " : props.s.outcome === "failed" ? "✗ " : props.s.outcome === "interrupted" ? "■ " : "✓ "
       const time = () =>
         props.s.busy || needsYou() ? elapsed(props.now - props.s.busySince) : elapsed((props.s.idleAt || props.s.created) - props.s.created)
       const name = () => {
@@ -916,7 +930,7 @@ export default Plugin.define({
       }
       const indent = () => "  ".repeat(Math.max(0, props.s.depth - 1))
       const fg = () =>
-        needsYou() || props.s.outcome === "failed"
+        needsYou() || (!props.s.busy && props.s.outcome === "failed")
           ? c.attention()
           : props.s.busy
             ? c.busy()
@@ -933,7 +947,7 @@ export default Plugin.define({
         >
           <text fg={fg()} attributes={props.viewing ? 1 : 0}>
             {(() => {
-              const head = indent() + mark()
+              const head = indent() + workerMark(props.s) + " "
               const room = PANEL_TEXT - head.length - time().length - 1
               return head + cut(name(), room).padEnd(room) + " " + time()
             })()}
@@ -941,8 +955,7 @@ export default Plugin.define({
         </box>
       )
     }
-    // At most this many subagent rows: every running or waiting one, then
-    // the latest finished ones.
+    // Keep the sidebar compact even for large builds. The picker has every row.
     const SUBAGENT_ROWS = 6
 
     ctx.ui.slot({
@@ -1016,15 +1029,25 @@ export default Plugin.define({
         onCleanup(() => clearInterval(clock))
         const shownSubs = createMemo(() => {
           const all = subs().value ?? []
-          const live = all.filter((x) => x.busy || waiting().has(x.id))
-          const done = all.filter((x) => !live.includes(x)).sort((a, b) => b.idleAt - a.idleAt)
-          const keep = new Set([...live, ...done.slice(0, Math.max(0, SUBAGENT_ROWS - live.length))])
-          return { rows: all.filter((x) => keep.has(x)), live: live.length, done: done.length, hidden: all.length - keep.size }
+          const groups = Map.groupBy(all, workerMark)
+          const order = ["!", "●", "✗", "✓", "■", "·"]
+          const sorted = order.flatMap((mark) => {
+            const rows = groups.get(mark) ?? []
+            return mark === "!" || mark === "●" ? rows : rows.sort((a, b) => b.idleAt - a.idleAt)
+          })
+          const summary = order.filter((m) => groups.has(m)).map((m) => `${m}${groups.get(m)!.length}`).join("  ")
+          return { sorted, summary, rows: sorted.slice(0, SUBAGENT_ROWS) }
         })
-        const subsSummary = () => {
-          const m = shownSubs()
-          const parts = [m.live ? `${m.live} running` : "", m.done ? `${m.done} done` : ""].filter(Boolean)
-          return parts.join(" · ")
+        const chooseSub = async () => {
+          const sessionID = await ctx.ui.dialog.select({
+            title: "Subagents",
+            options: shownSubs().sorted.map((s) => ({
+              title: `${workerMark(s)} ${s.title || "Subagent"}`,
+              value: s.id,
+              description: s.id === input.sessionID ? "Current" : s.agent,
+            })),
+          })
+          if (sessionID) ctx.ui.router.navigate({ type: "session", sessionID })
         }
         const here = poll(() => sessionLocation(root()))
         const project = () => here().value?.project
@@ -1052,17 +1075,17 @@ export default Plugin.define({
               <text> </text>
             </Show>
             <Show when={shownSubs().rows.length > 0}>
-              <box flexDirection="row" height={1}>
+              <box flexDirection="row" height={1} onMouseUp={() => void chooseSub()}>
                 <text fg={c.text()} attributes={1}>
                   Subagents
                 </text>
-                <text fg={c.faint()}>{"  " + cut(subsSummary(), PANEL_TEXT - "Subagents  ".length)}</text>
+                <text fg={c.muted()}>{"  " + cut(shownSubs().summary, PANEL_TEXT - "Subagents  ".length)}</text>
               </box>
               <For each={shownSubs().rows}>
                 {(x) => <SubagentLine s={x} now={now()} viewing={x.id === input.sessionID} />}
               </For>
-              <Show when={shownSubs().hidden > 0}>
-                <text fg={c.faint()}>{`  +${shownSubs().hidden} earlier`}</text>
+              <Show when={shownSubs().sorted.length > SUBAGENT_ROWS}>
+                <text fg={c.accent()} onMouseUp={() => void chooseSub()}>{`  View all ${shownSubs().sorted.length} subagents →`}</text>
               </Show>
               <text> </text>
             </Show>
