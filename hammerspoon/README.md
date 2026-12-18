@@ -30,6 +30,10 @@ Ghostty handles every ⌘ shortcut itself, so opencode never sees them. `opencod
 
 Add more in `M.bindings`.
 
+## Screenshots
+
+Press **F6**, drag a rectangle, then paste with **⌘V**. This sends the native **⌃⌘⇧4** shortcut to copy the selection directly to the clipboard. **Esc** cancels. **⌘⇧4** still saves a file.
+
 ## COC
 
 **COC** = Control + Option + Command (⌃⌥⌘). `COC+k` means hold ⌃⌥⌘ and tap `k`.

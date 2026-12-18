@@ -10,6 +10,11 @@ local COC = { "ctrl", "alt", "cmd" }
 -- so the terminal is set here.
 local TERMINAL = "com.mitchellh.ghostty"
 
+-- Use macOS's clipboard capture so the usual Cmd+Shift+4 still saves a file.
+hs.hotkey.bind({}, "F6", function()
+  hs.eventtap.keyStroke({ "ctrl", "cmd", "shift" }, "4", 0)
+end)
+
 -- Default browser, looked up on each press so it follows System Settings.
 local function defaultBrowser()
   return hs.urlevent.getDefaultHandler("http")
