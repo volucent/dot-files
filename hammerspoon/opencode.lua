@@ -1,6 +1,7 @@
 -- opencode status in the menu bar.
 --   ! N   sessions waiting for you (permission or question), red
 --   ● N   sessions working
+--   ◷ N   timed runs, including the gaps between passes
 --   ◇     nothing running
 -- Click for the list, today's token usage and a shortcut to Ghostty.
 -- Notifies when a session starts waiting for you and when a top-level session finishes.
@@ -13,6 +14,9 @@ local M = {}
 local HOME = os.getenv("HOME")
 local DB = HOME .. "/.local/share/opencode/opencode.db"
 local STATUS_DIR = HOME .. "/.local/state/opencode-workbench"
+local schedule = io.open(HOME .. "/.config/opencode/plugins/workbench/iterations.sql")
+local iterations = schedule and schedule:read("*a") or "select null as id where 0"
+if schedule then schedule:close() end
 local POLL_SECONDS = 3
 local STALE_MS = 10000 -- status files older than this belong to closed windows
 local RED = { red = 0.69, green = 0.5, blue = 0.5 }     -- Slate red
@@ -25,6 +29,8 @@ local seenWaiting, seenWorking = {}, {}
 local function nowMs() return math.floor(hs.timer.secondsSinceEpoch() * 1000) end
 
 local function sql(query)
+  -- %q escapes newlines as shell continuations, joining adjacent SQL words.
+  query = query:gsub("\n", " ")
   local out, ok = hs.execute(string.format("/usr/bin/sqlite3 -readonly -json %q %q", DB, query))
   if not ok or not out or out == "" then return {} end
   return hs.json.decode(out) or {}
@@ -63,14 +69,16 @@ end
 
 local function readWorking()
   local working = {}
-  -- Busy = last went busy after it last went idle. The 6h bound drops sessions
-  -- whose process died mid-turn and never recorded idle.
+  -- Keep a timed run present between passes, so only the final idle transition
+  -- notifies. The 6h stale-process cutoff applies to ordinary turns only.
   local rows = sql(string.format([[
-    select id, coalesce(title, 'New session') as title, parent_id as parent
-    from session_v2
-    where coalesce(time_busy, 0) > coalesce(time_idle, 0)
-      and time_busy > %d and time_archived is null]], nowMs() - 6 * 3600 * 1000))
-  for _, r in ipairs(rows) do working[r.id] = { title = r.title, parent = r.parent } end
+    select s.id, coalesce(s.title, 'New session') as title, s.parent_id as parent,
+           r.id is not null as iterating
+    from session_v2 s left join (%s) r on r.id = s.id
+    where s.time_archived is null and (r.id is not null or
+      (coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) and s.time_busy > %d))]],
+    iterations, nowMs() - 6 * 3600 * 1000))
+  for _, r in ipairs(rows) do working[r.id] = { title = r.title, parent = r.parent, iterating = r.iterating == 1 } end
   return working
 end
 
@@ -98,16 +106,19 @@ end
 
 local function render()
   local nWait, nWork = count(state.waiting), count(state.working)
+  local nTimed = 0
+  for _, s in pairs(state.working) do if s.iterating then nTimed = nTimed + 1 end end
   local title
   if nWait == 0 and nWork == 0 then
     title = hs.styledtext.new("◇")
   else
     title = hs.styledtext.new("")
     if nWait > 0 then title = title .. hs.styledtext.new("! " .. nWait .. " ", { color = RED }) end
-    if nWork > 0 then title = title .. hs.styledtext.new("● " .. nWork, { color = YELLOW }) end
+    if nTimed > 0 then title = title .. hs.styledtext.new("◷ " .. nTimed .. " ", { color = YELLOW }) end
+    if nWork > nTimed then title = title .. hs.styledtext.new("● " .. (nWork - nTimed), { color = YELLOW }) end
   end
   menu:setTitle(title)
-  menu:setTooltip(string.format("opencode: %d waiting, %d working", nWait, nWork))
+  menu:setTooltip(string.format("opencode: %d waiting, %d timed, %d working", nWait, nTimed, nWork - nTimed))
 end
 
 local function buildMenu()
@@ -122,7 +133,7 @@ local function buildMenu()
   for _, title in pairs(state.waiting) do table.insert(waiting, { title = "! " .. title, fn = focusGhostty }) end
   for id, s in pairs(state.working) do
     if not state.waiting[id] then
-      table.insert(working, { title = (s.parent and "    └ " or "● ") .. s.title, fn = focusGhostty })
+      table.insert(working, { title = (s.iterating and "◷ " or s.parent and "    └ " or "● ") .. s.title, fn = focusGhostty })
     end
   end
   section("Waiting for you", waiting)

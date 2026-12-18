@@ -37,7 +37,7 @@ import { loadTitled, markTitled, reviewTitle } from "./titles"
 import { loadSettings, saveSettings, type Settings } from "./settings"
 import { cleanupSession, reviewWithAstra } from "./session-actions"
 import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, installFinderLinks, openLocal, type Remote, type Review } from "./links"
-import { sessionTree, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, recentRoots, cleanupFamily, type SessionRow, type Subagent, type Usage } from "./db"
+import { sessionTree, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil, type SessionRow, type Subagent, type Usage } from "./db"
 
 const REFRESH_MS = 3000
 const ROOT_LIMIT = 40
@@ -211,7 +211,7 @@ type Row =
   | { kind: "section"; label: string }
   | { kind: "reviewProject"; label: string; dir: string }
   | { kind: "group"; label: string; dir: string }
-  | { kind: "session"; id: string; title: string; depth: number; busy: boolean; unread: boolean; model?: ModelTag; worktree: boolean }
+  | { kind: "session"; id: string; title: string; depth: number; busy: boolean; unread: boolean; iterating: boolean; model?: ModelTag; worktree: boolean }
 
 // Subsessions are hidden unless they wait for your input (a permission or a
 // question), or lead to one that does. Roots always show.
@@ -232,7 +232,7 @@ function buildRows(sessions: SessionRow[], currentRoot: string, waiting: Set<str
   const needsYou = (s: SessionRow): boolean => waiting.has(s.id) || (byParent.get(s.id) ?? []).some(needsYou)
   const rows: Row[] = []
   const add = (s: SessionRow, depth: number) => {
-    rows.push({ kind: "session", id: s.id, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, unread: s.unread, model: modelTag(s.modelID, s.providerID), worktree: s.directory !== s.project })
+    rows.push({ kind: "session", id: s.id, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, unread: s.unread, iterating: s.iterating, model: modelTag(s.modelID, s.providerID), worktree: s.directory !== s.project })
     for (const k of byParent.get(s.id) ?? []) if (needsYou(k)) add(k, depth + 1)
   }
   // Pin actionable sessions above the project cutoff, with prompts first.
@@ -256,7 +256,7 @@ function buildRows(sessions: SessionRow[], currentRoot: string, waiting: Set<str
   for (const [dir, roots] of ordered) {
     rows.push({ kind: "group", label: basename(dir) || dir, dir })
     const shown = roots.filter((r) => !pinned.has(r)).slice(0, 6)
-    for (const r of roots) if (r.id === currentRoot && !pinned.has(r) && !shown.includes(r)) shown.push(r)
+    for (const r of roots) if ((r.id === currentRoot || r.iterating) && !pinned.has(r) && !shown.includes(r)) shown.push(r)
     for (const r of shown) add(r, 0)
   }
   return rows
@@ -603,7 +603,7 @@ export default Plugin.define({
               const indent = "  ".repeat(row.depth + 1)
               const current = () => row.id === currentSession()
               const needsInput = () => waiting().has(row.id)
-              const mark = () => (needsInput() ? "! " : row.busy ? "● " : row.unread ? "◆ " : row.depth ? "└ " : row.worktree ? "⎇ " : "· ")
+              const mark = () => (needsInput() ? "! " : row.iterating && !row.unread ? "◷ " : row.busy ? "● " : row.unread ? "◆ " : row.depth ? "└ " : row.worktree ? "⎇ " : "· ")
               const fg = () => (needsInput() ? c.attention() : row.busy ? c.busy() : row.unread ? c.accent() : current() ? c.text() : c.muted())
               const button = () => hovered() === "tree:" + row.id
               const lead = () => indent.slice(2) + mark()
@@ -660,8 +660,12 @@ export default Plugin.define({
         }
       })
       const title = () => ctx.data.session.get(props.id)?.title || "New session"
+      const deadline = poll(() => iterationUntil(props.id))
       return (
         <box height={1} width={props.width} paddingX={2} flexDirection="row" backgroundColor={c.selected()} overflow="hidden">
+          <Show when={deadline().value}>
+            {(until) => <text fg={c.busy()} flexShrink={0}>{`◷ until ${new Date(until()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}  ·  `}</text>}
+          </Show>
           <Show when={repo()}>
             <text fg={c.accent()} attributes={1} flexShrink={0}>{repo()}</text>
             <text fg={c.faint()}>{"  ·  "}</text>
@@ -838,7 +842,7 @@ export default Plugin.define({
                     const selected = () => sel() === entry.index
                     const button = () => (hovered() === "page:" + s()?.id ? "× " : "")
                     const needsInput = () => waiting().has(s()?.id)
-                    const mark = () => (needsInput() ? "! " : s()?.busy ? "● " : s()?.unread ? "◆ " : s() && s()!.directory !== directory() ? "⎇ " : "  ")
+                    const mark = () => (needsInput() ? "! " : s()?.iterating && !s()?.unread ? "◷ " : s()?.busy ? "● " : s()?.unread ? "◆ " : s() && s()!.directory !== directory() ? "⎇ " : "  ")
                     const fg = () => (needsInput() ? c.attention() : s()?.busy ? c.busy() : s()?.unread ? c.accent() : selected() ? c.text() : c.muted())
                     const tag = () => modelTag(s()?.modelID, s()?.providerID)
                     let rowEl: any

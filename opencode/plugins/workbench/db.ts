@@ -4,6 +4,7 @@
 // times and token totals; session_message rows of type "assistant" carry
 // per-message tokens and cost in their JSON `data`.
 import { Database } from "bun:sqlite"
+import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -18,6 +19,20 @@ function open(): Database {
 // A session's project folder: the main checkout for git projects (so worktree
 // sessions group with their project), else the session's own folder.
 const PROJECT_DIR = `case when p.vcs = 'git' and p.worktree <> '/' then p.worktree else s.directory end`
+
+const ITERATIONS = readFileSync(new URL("./iterations.sql", import.meta.url), "utf8")
+
+// A child finishing a pass should be as quiet as the parent running it.
+export function iterationUntil(id: string): number | undefined {
+  const row = open().query(
+    `with recursive ancestors(id, parent_id) as (
+       select id, parent_id from session_v2 where id = ?1
+       union select s.id, s.parent_id from session_v2 s join ancestors a on s.id = a.parent_id
+     )
+     select max(until_ms) as deadline from (${ITERATIONS}) where id in (select id from ancestors)`,
+  ).get(id) as { deadline: number | null }
+  return row.deadline ?? undefined
+}
 
 // OpenCode acknowledges a turn by advancing time_viewed. Routine Hive
 // handoffs are roots too, but have their own human checkpoints.
@@ -35,6 +50,7 @@ export type SessionRow = {
   updated: number
   busy: boolean
   unread: boolean
+  iterating: boolean
   modelID?: string
   providerID?: string
 }
@@ -47,26 +63,28 @@ export function sessionTree(rootLimit: number, pinnedRoot = "", waiting = new Se
          select id, parent_id from session_v2 where id in (select value from json_each(?3))
          union
          select s.id, s.parent_id from session_v2 s join prompts p on s.id = p.parent_id
-       ), roots as (
+       ), runs as (${ITERATIONS}), roots as (
          select id from (
            select id from session_v2
            where parent_id is null and time_archived is null
            order by time_updated desc limit ?1
          )
          union select ?2
+         union select id from runs
          union select s.id from session_v2 s where s.time_archived is null and ${UNREAD}
        )
        select s.id, s.parent_id as parentID, s.directory, ${PROJECT_DIR} as project, s.title,
-              (${UNREAD}) as unread,
+               (${UNREAD} and (r.id is null or s.idle_outcome = 'failed')) as unread,
+               r.id is not null as iterating,
               s.time_updated as updated, coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) as busy,
               json_extract(s.model, '$.id') as modelID, json_extract(s.model, '$.providerID') as providerID
-       from session_v2 s left join project p on p.id = s.project_id
+       from session_v2 s left join project p on p.id = s.project_id left join runs r on r.id = s.id
        where s.time_archived is null
          and (s.id in (select id from roots) or s.id in (select id from prompts))
        order by s.time_updated desc`,
     )
     .all(rootLimit, pinnedRoot, JSON.stringify([...waiting])) as any[]
-  return rows.map((r) => ({ ...r, busy: Boolean(r.busy), unread: Boolean(r.unread) }))
+  return rows.map((r) => ({ ...r, busy: Boolean(r.busy), unread: Boolean(r.unread), iterating: Boolean(r.iterating) }))
 }
 
 export type Usage = {
@@ -131,6 +149,7 @@ export type ProjectSession = {
   updated: number
   busy: boolean
   unread: boolean
+  iterating: boolean
   modelID?: string
   providerID?: string
   children: number
@@ -142,17 +161,18 @@ export function projectSessions(directory: string): ProjectSession[] {
   const rows = open()
     .query(
        `select s.id, s.directory, s.title, s.time_created as created, s.time_updated as updated,
-              (${UNREAD}) as unread,
+              (${UNREAD} and (r.id is null or s.idle_outcome = 'failed')) as unread,
+              r.id is not null as iterating,
               coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) as busy,
               json_extract(s.model, '$.id') as modelID, json_extract(s.model, '$.providerID') as providerID,
               (select count(*) from session_v2 c where c.parent_id = s.id and c.time_archived is null) as children,
               coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) as tokens
-       from session_v2 s left join project p on p.id = s.project_id
+       from session_v2 s left join project p on p.id = s.project_id left join (${ITERATIONS}) r on r.id = s.id
        where ${PROJECT_DIR} = ?1 and s.parent_id is null and s.time_archived is null
        order by s.time_updated desc`,
     )
     .all(directory) as any[]
-  return rows.map((r) => ({ ...r, busy: Boolean(r.busy), unread: Boolean(r.unread) }))
+  return rows.map((r) => ({ ...r, busy: Boolean(r.busy), unread: Boolean(r.unread), iterating: Boolean(r.iterating) }))
 }
 
 // One session's folder and its project's main folder.

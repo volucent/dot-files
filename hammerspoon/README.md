@@ -8,6 +8,10 @@ App hotkeys, a key-usage counter and opencode status in the menu bar. `install-m
 
 Hive sessions (`ses_hive_` IDs) stay visible in the menu. The `quiet-hive` CLI plugin applies the same completion filter to OpenCode sounds and notifications. Keep `-opencode.notifications` and `./quiet-hive` together in `cli.json` so only one notifier runs. Questions, permission requests and errors still use normal OpenCode alerts.
 
+**◷ Timed runs** stay in Working between iterations. The clock in the session header shows the scheduled end in local time. Intermediate successes skip completion alerts and **To review**. The final result follows the normal rules.
+
+The [schedule query](../opencode/plugins/workbench/iterations.sql) recognises active repeating automations with an expiry and batches of scheduled prompts created within a minute of each other, including a separate final check-in. A single reminder or an ongoing subscription doesn't mute a conversation.
+
 `hive.lua` checks the local Hive coordinator every ten seconds for the `hive` workspace. One Chief of Staff banner and sound announces each new human checkpoint or completed assignment. Clicking it opens Ghostty. Run `bun run hive inbox hive` for decisions or `bun run hive issue show hive ISSUE` for results. The first successful check skips old completions. Hammerspoon remembers announced checkpoints across reloads.
 
 - Working sessions and usage come from opencode's database, read-only.

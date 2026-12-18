@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
 import type { AttentionSoundName } from "@opencode/plugin/tui/context"
+import { iterationUntil } from "../plugins/workbench/db"
 
 // Replaces opencode.notifications (OpenCode 2.5.1). The built-in plugin has
 // global switches only. Hive runs each internal handoff in a root session.
@@ -24,6 +25,11 @@ export default Plugin.define({
     function complete(id: string) {
       if (id.startsWith("ses_hive_") || finished.has(id)) return
       finished.add(id)
+      try {
+        if (iterationUntil(id)) return
+      } catch {
+        // Keep normal alerts if the local schedule cannot be read.
+      }
       alert(id, "Session done", sessions.get(id)?.parentID ? "subagent_done" : "done")
     }
 
