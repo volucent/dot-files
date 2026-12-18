@@ -144,6 +144,9 @@
   // ---------------------------------------------------------------------------
   // Git: inline blame on the current line, history one keystroke away
   // ---------------------------------------------------------------------------
+  "git_hosting_providers": [
+    { "provider": "gitlab", "name": "Trend GitLab", "base_url": "https://git.tdcl.io" },
+  ],
   "git": {
     "git_gutter": "tracked_files",
     "inline_blame": {
