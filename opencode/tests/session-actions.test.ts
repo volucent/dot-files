@@ -49,6 +49,8 @@ test("cleanup requires a fresh confirmation, keeps shared files, and moves the c
   let confirm = () => false
   let fail = false
   let deleted = false
+  const moves: string[] = []
+  let deleting = false
   const ctx = {
     client: {
       worktree: {
@@ -56,14 +58,17 @@ test("cleanup requires a fresh confirmation, keeps shared files, and moves the c
         remove: ({ directory, force }: any) => {
           expect(directory).toBe(tree)
           expect(force).toBe(true)
-          expect(db.query("select id from session_v2 where directory = ?").all(tree)).toHaveLength(0)
+          expect(db.query("select id from session_v2 where directory = ?").all(tree)).toHaveLength(deleting ? 2 : 0)
           if (fail) throw new Error("removal failed")
           git("-C", project, "worktree", "remove", "--force", tree)
         },
       },
       session: {
         get: () => ({ projectID: "abcdef", location: db.query("select directory from session_v2 where id='root'").get() }),
-        move: ({ sessionID, directory }: any) => db.run("update session_v2 set directory=? where id=? or parent_id=?", [directory, sessionID, sessionID]),
+        move: ({ sessionID, directory }: any) => {
+          moves.push(sessionID)
+          db.run("update session_v2 set directory=? where id=? or parent_id=?", [directory, sessionID, sessionID])
+        },
         remove: () => { deleted = true },
       },
     },
@@ -81,18 +86,35 @@ test("cleanup requires a fresh confirmation, keeps shared files, and moves the c
   db.run("delete from session_v2 where id='other'")
   confirm = () => true
   fail = true
-  await expect(cleanupSession(ctx, "root", true)).rejects.toThrow("removal failed")
+  await expect(cleanupSession(ctx, "root", false)).rejects.toThrow("removal failed")
   expect(deleted).toBe(false)
   expect(db.query("select id from session_v2 where directory=?").all(tree)).toHaveLength(2)
   fail = false
+  moves.length = 0
   await cleanupSession(ctx, "root", false)
+  expect(moves).toEqual(["root"])
   expect(deleted).toBe(false)
   expect(existsSync(tree)).toBe(false)
   expect(existsSync(output)).toBe(false)
   expect(existsSync(output + "2")).toBe(true)
+  git("-C", project, "worktree", "add", "--detach", tree)
+  writeFileSync(join(tree, "scratch.txt"), "untracked")
+  db.run("update session_v2 set directory=?", [tree])
+  deleting = true
+  moves.length = 0
   await cleanupSession(ctx, "root", true)
+  expect(moves).toEqual([])
+  expect(existsSync(tree)).toBe(false)
   expect(deleted).toBe(true)
   expect(existsSync(project)).toBe(true)
+
+  // A failed session deletion must not leave surviving chats in a missing folder.
+  git("-C", project, "worktree", "add", "--detach", tree)
+  writeFileSync(join(tree, "scratch.txt"), "untracked")
+  ctx.client.session.remove = () => { throw new Error("delete failed") }
+  await expect(cleanupSession(ctx, "root", true)).rejects.toThrow("delete failed")
+  expect(moves).toEqual(["root"])
+  expect(db.query("select id from session_v2 where directory=?").all(project)).toHaveLength(2)
 })
 
 test("sub-review prompts a linked Astra child, never the active conversation", async () => {

@@ -37,7 +37,7 @@ import { loadTitled, markTitled, reviewTitle } from "./titles"
 import { loadSettings, saveSettings, type Settings } from "./settings"
 import { cleanupSession, reviewWithAstra } from "./session-actions"
 import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, installFinderLinks, openLocal, type Remote, type Review } from "./links"
-import { sessionTree, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, recentRoots, type SessionRow, type Subagent, type Usage } from "./db"
+import { sessionTree, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, recentRoots, cleanupFamily, type SessionRow, type Subagent, type Usage } from "./db"
 
 const REFRESH_MS = 3000
 const ROOT_LIMIT = 40
@@ -369,22 +369,39 @@ export default Plugin.define({
 
     // List and conversation actions share the same confirmation and cleanup.
     const [hovered, setHovered] = createSignal("")
-    const [acting, setActing] = createSignal(false)
-    const sessionAction = async (id: string | undefined, action: "clean" | "delete" | "review", after?: () => void) => {
-      if (!id || acting()) return
-      setActing(true)
+    type SessionAction = "clean" | "delete" | "review"
+    const [acting, setActing] = createSignal(new Map<string, { action: SessionAction; checking: boolean }>())
+    const sessionAction = async (id: string | undefined, action: SessionAction, after?: () => void) => {
+      if (!id) return
+      let locked: string[] = []
       try {
+        const ids = action === "review" ? [id] : cleanupFamily(id).map((s) => s.id)
+        if (ids.some((sid) => acting().has(sid))) {
+          toast("An action is already in progress for this conversation.", "warning")
+          return
+        }
+        locked = ids
+        const mark = (checking: boolean) => {
+          const pending = new Map(acting())
+          for (const sid of locked) pending.set(sid, { action, checking })
+          setActing(pending)
+        }
+        mark(action !== "review")
         if (action === "review") {
           await reviewWithAstra(ctx.client, id)
           toast("Astra sub-review started. Findings will return here.")
         } else {
-          await cleanupSession(ctx, id, action === "delete")
+          await cleanupSession(ctx, id, action === "delete", () => mark(false))
           after?.()
         }
       } catch (e: any) {
         toast(`Session action failed: ${e?.message ?? e}`, "error")
       } finally {
-        setActing(false)
+        if (locked.length) {
+          const pending = new Map(acting())
+          for (const sid of locked) pending.delete(sid)
+          setActing(pending)
+        }
       }
     }
 
@@ -1071,12 +1088,16 @@ export default Plugin.define({
       append: "session.composer.top",
       render: () => {
         const [hover, setHover] = createSignal(false)
+        const pending = () => acting().get(currentSession() ?? "")
         return (
           <box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={2}>
             <For each={["review", "clean", "delete"] as const}>
               {(action) => {
                 const [over, setOver] = createSignal(false)
                 const label = { review: "Astra sub-review", clean: "Clean up", delete: "Delete session" }[action]
+                const progress = { review: "Starting…", clean: "Cleaning", delete: "Deleting…" }[action]
+                const active = () => pending()?.action === action
+                const caption = () => active() ? (pending()?.checking ? "Checking" : progress).padEnd(label.length) : label
                 const fill = () => over() ? c.selected() : c.bg()
                 const width = label.length + 4
                 // Quarter blocks add a thin edge while leaving the rest of each row clear.
@@ -1091,8 +1112,8 @@ export default Plugin.define({
                     }}
                   >
                     <text selectable={false} fg={fill()}>{"▂".repeat(width)}</text>
-                    <text selectable={false} bg={fill()} attributes={1} fg={acting() ? c.faint() : action === "delete" ? c.attention() : action === "review" ? c.accent() : c.text()}>
-                      {`  ${label}  `}
+                    <text selectable={false} bg={fill()} attributes={1} fg={pending() && !active() ? c.faint() : action === "delete" ? c.attention() : action === "review" ? c.accent() : c.text()}>
+                      {`  ${caption()}  `}
                     </text>
                     <text selectable={false} fg={fill()}>{"\u{1FB82}".repeat(width)}</text>
                   </box>

@@ -168,15 +168,15 @@ export function sessionLocation(id: string): { directory: string; project: strin
 // Cleanup must include archived children and sessions outside the visible tree.
 export function cleanupFamily(id: string) {
   return open().query(
-    `with recursive family(id) as (
-       select ?1 union select s.id from session_v2 s join family f on s.parent_id = f.id
+    `with recursive family(id, depth) as (
+       select ?1, 0 union all select s.id, f.depth + 1 from session_v2 s join family f on s.parent_id = f.id
      )
      select s.id, s.title, s.project_id as projectID, s.directory, ${PROJECT_DIR} as project,
             coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0)
               or exists(select 1 from session_inbox where session_id = s.id)
               or exists(select 1 from job where session_id = s.id and status = 'running') as busy
-     from session_v2 s left join project p on p.id = s.project_id
-     where s.id in (select id from family) order by s.id`,
+     from family f join session_v2 s on s.id = f.id left join project p on p.id = s.project_id
+     order by f.depth, s.id`,
   ).all(id) as { id: string; title: string | null; projectID: string; directory: string; project: string; busy: number }[]
 }
 
