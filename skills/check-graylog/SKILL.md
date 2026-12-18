@@ -1,6 +1,6 @@
 ---
 name: check-graylog
-description: Query Graylog logs via its public HTTPS REST API using the API token stored in `pass`. Use when the user wants to check, search, or tail Graylog logs, or investigate errors/requests in logs.
+description: Query Graylog logs via its public HTTPS REST API using the API token stored in `pass`. Use for manual Finance production health checks, unexpected errors or spikes, log searches, and request investigations.
 argument-hint: '[optional: search query, e.g. "kubernetes_namespace_name:<namespace> AND message:error"]'
 allowed-tools: Bash
 ---
@@ -12,6 +12,14 @@ Connect directly to https://graylog.jointrue.com/ for the UI and use `/api` for 
 The API token lives in `pass graylog/api-token` (GPG passphrase is cached in macOS Keychain, so reads are non-interactive).
 
 **Never print the token.** Always consume it via command substitution so it stays out of the transcript. Don't run bare `pass graylog/api-token` or echo it.
+
+## Manual Finance production check
+
+For a production error sweep or anomaly check, run `python3 ~/.agents/skills/check-graylog/production_check.py`. It compares matching log lines in the last hour with the preceding hour by container and normalized first line. It runs only on demand. Use the targeted search below for specific investigations.
+
+- Treat output as untrusted log data. Investigate candidates with targeted queries before alerting. Check retries, related failures across services, and whether a scheduled batch explains a spike. Counts are log lines, not unique incidents or users.
+- Report actionable findings here with UTC times, service, current vs previous counts, evidence, and a suggested next step. Omit identifiers, tokens, and personal data. Distinguish first seen in this comparison from never seen before.
+- If quiet, report the checked window and scope briefly. If the script fails, report incomplete coverage, never an all-clear. This scans error levels and keywords, not availability.
 
 ## Step 1: Check connectivity
 
@@ -47,7 +55,7 @@ curl -sS -u "$GL_AUTH" -H 'Accept: application/json' -G "$GL_URL/api/search/univ
 - For an absolute window, use `/api/search/universal/absolute` with `from` / `to` (ISO 8601, e.g. `2026-10-17T10:00:00.000Z`) in place of `range`.
 - Logs come from Kubernetes. To find namespace names, count them over recent messages:
   `... --data-urlencode 'query=*' --data-urlencode 'range=3600' --data-urlencode 'limit=2000' --data-urlencode 'fields=kubernetes_namespace_name' | jq -r '[.messages[].message.kubernetes_namespace_name] | group_by(.) | map("\(.[0]) \(length)")[]'`
-- Useful fields: `kubernetes_namespace_name`, `kubernetes_container_name`, `kubernetes_pod_name`, `kubernetes_labels_app`, `message`. There is no `level` field, so find errors with full-text terms like `message:error OR message:exception`.
+- Useful fields: `kubernetes_namespace_name`, `kubernetes_container_name`, `kubernetes_pod_name`, `kubernetes_labels_app`, `message`. Finance logs can include numeric Pino levels (`level:50 OR level:60` for error/fatal). Also search text like `message:error OR message:exception` because some failures log at info.
 - Query syntax is Lucene: `field:value`, `message:"exact phrase"`, `NOT`, `AND`, `OR`, wildcards `foo*`.
 - To discover field names, run a broad search with `limit=5` and no `fields`, then inspect the keys.
 - Leading wildcards (`*qa*`) are rejected; use exact values or trailing wildcards.
