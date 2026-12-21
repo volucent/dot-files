@@ -643,7 +643,12 @@ export default Plugin.define({
                 if (row.busy) return "● "
                 return row.depth ? "└ " : "  "
               }
-              const fg = () => (needsInput() ? c.attention() : row.busy ? c.busy() : row.unread ? c.accent() : current() ? c.text() : c.muted())
+              const fg = () => {
+                if (needsInput()) return c.attention()
+                if (row.unread) return c.accent()
+                if (row.busy || row.iterating) return c.busy()
+                return c.text()
+              }
               const overRow = () => isHovered("tree:" + row.id)
               const [overProject, setOverProject] = createSignal(false)
               const bar = () => current() ? "▌" : " "
@@ -686,7 +691,7 @@ export default Plugin.define({
                   <box flexDirection="row" height={1} overflow="hidden">
                     <text width={1} flexShrink={0} fg={c.accent()}>{bar()}</text>
                     <text flexShrink={0} fg={fg()}>{indent + mark()}</text>
-                    <text flexGrow={1} fg={c.text()} attributes={current() ? 1 : 0} wrapMode="none" truncate>
+                    <text flexGrow={1} fg={fg()} attributes={current() ? 1 : 0} wrapMode="none" truncate>
                       {title()}
                     </text>
                     <text ref={(el: any) => (deleteEl = el)} width={1} flexShrink={0} selectable={false} fg={c.attention()}>{overRow() ? "×" : " "}</text>
