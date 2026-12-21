@@ -93,8 +93,6 @@ export type SessionRow = {
   iterating: boolean
   refreshAt: number | null
   workers: number
-  modelID?: string
-  providerID?: string
 }
 
 // Viewing a thread can update metadata. Only creation and turns count as activity.
@@ -121,8 +119,7 @@ export function sessionTree(rootLimit: number, pinnedRoot = "", waiting = new Se
          union select s.id from session_v2 s where s.time_archived is null and ${UNREAD}
        )
        select s.id, s.parent_id as parentID, s.directory, ${PROJECT_DIR} as project, s.title,
-               ${FAMILY_STATUS}, ${ACTIVITY} as updated,
-              json_extract(s.model, '$.id') as modelID, json_extract(s.model, '$.providerID') as providerID
+               ${FAMILY_STATUS}, ${ACTIVITY} as updated
        from session_v2 s left join project p on p.id = s.project_id left join runs r on r.id = s.id
        left join workers w on w.id = s.id
        where s.time_archived is null

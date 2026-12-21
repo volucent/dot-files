@@ -31,7 +31,7 @@ import { createMemo, createSelector, createSignal, For, Show, onCleanup, untrack
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
-import { modelTag, type ModelTag } from "./model"
+import { modelTag } from "./model"
 import { stableRows, threadTitle } from "./rows"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadTitled, markTitled, reviewTitle } from "./titles"
@@ -170,13 +170,18 @@ function elapsed(ms: number): string {
   return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`
 }
 
-function ago(ms: number, now: number): string {
+function age(ms: number, now: number): string {
   const m = Math.max(0, Math.round((now - ms) / 60000))
   if (m < 1) return "now"
-  if (m < 60) return `${m}m ago`
-  if (m < 48 * 60) return `${Math.round(m / 60)}h ago`
-  if (m < 60 * 24 * 60) return `${Math.round(m / 1440)}d ago`
-  return `${Math.round(m / 43200)}mo ago`
+  if (m < 60) return `${m}m`
+  if (m < 48 * 60) return `${Math.round(m / 60)}h`
+  if (m < 60 * 24 * 60) return `${Math.round(m / 1440)}d`
+  return `${Math.round(m / 43200)}mo`
+}
+
+function ago(ms: number, now: number): string {
+  const label = age(ms, now)
+  return label === "now" ? label : `${label} ago`
 }
 
 function bucket(ms: number, day: number): string {
@@ -211,7 +216,7 @@ function poll<T>(read: () => T, ms = REFRESH_MS): (() => { value?: T; error?: st
 type Row =
   | { kind: "section"; label: string }
   | { kind: "group"; label: string; dir: string }
-  | { kind: "session"; id: string; project: string; title: string; depth: number; busy: boolean; unread: boolean; iterating: boolean; workers: number; model?: ModelTag; worktree: boolean }
+  | { kind: "session"; id: string; project: string; title: string; depth: number; busy: boolean; unread: boolean; iterating: boolean; updated: number }
 
 // Subsessions are hidden unless they wait for your input (a permission or a
 // question), or lead to one that does. Roots always show.
@@ -227,7 +232,7 @@ function buildRows(sessions: SessionRow[], waiting: Set<string>): Row[] {
   const needsYou = (s: SessionRow): boolean => waiting.has(s.id) || (byParent.get(s.id) ?? []).some(needsYou)
   const rows: Row[] = []
   const add = (s: SessionRow, depth: number) => {
-    rows.push({ kind: "session", id: s.id, project: s.project, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, unread: s.unread, iterating: s.iterating, workers: s.workers, model: modelTag(s.modelID, s.providerID), worktree: s.directory !== s.project })
+    rows.push({ kind: "session", id: s.id, project: s.project, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, unread: s.unread, iterating: s.iterating, updated: s.updated })
     for (const k of byParent.get(s.id) ?? []) if (needsYou(k)) add(k, depth + 1)
   }
   // Preserve activity order within each section, with prompts taking priority.
@@ -550,7 +555,9 @@ export default Plugin.define({
         if (row.kind === "session") return row.id
         return row.kind === "group" ? row.dir : row.label
       })
+      const [minute, setMinute] = createSignal(Math.floor(Date.now() / 60_000))
       const tree = poll((): Row[] => {
+        setMinute(Math.floor(Date.now() / 60_000))
         if (projects()) {
           // Refresh on entry, then less often than the live session statuses.
           if (Date.now() < refreshDirectoryAt) return directoryRows
@@ -631,31 +638,29 @@ export default Plugin.define({
               const mark = () => {
                 if (needsInput()) return "! "
                 if (row.unread) return "◆ "
-                if (row.iterating || row.busy) return `${row.iterating ? "◷" : "●"}${row.workers || ""} `
-                return row.depth ? "└ " : row.worktree ? "⎇ " : "· "
+                if (row.iterating) return "◷ "
+                if (row.busy) return "● "
+                return row.depth ? "└ " : "  "
               }
               const fg = () => (needsInput() ? c.attention() : row.busy ? c.busy() : row.unread ? c.accent() : current() ? c.text() : c.muted())
               const button = () => isHovered("tree:" + row.id)
-              const lead = () => indent + mark()
+              const bar = () => current() ? "▌" : " "
               // opentui delivers the click to the row, not to the button
               // inside it, so the row checks whether it landed on the button.
               let rowEl: any
               let projectEl: any
               const project = basename(row.project) || row.project
-              const projectWidth = () => Math.min(Bun.stringWidth(project), Math.floor(width() / 3))
-              const title = createMemo(() => {
-                // Allow for panel padding and scrollbar, then each line's gutter.
-                const available = width() - 2 - indent.length
-                return threadTitle(row.title, available - 2 - mark().length, available - 4 - projectWidth() - 1)
-              })
+              const title = createMemo(() => threadTitle(row.title, width() - 5 - indent.length))
+              const elapsed = createMemo(() => age(row.updated, minute() * 60_000))
               const del = rowDelete(tree.refresh)
-              const onDelete = (e: any) => button() && e.y === rowEl.y && e.x >= rowEl.x && e.x < rowEl.x + 2
+              const onDelete = (e: any) => button() && e.y === rowEl.y && e.x === rowEl.x
               return (
                 <box
                   ref={(el: any) => (rowEl = el)}
                   height={2}
                   flexShrink={0}
                   flexDirection="column"
+                  backgroundColor={current() ? c.selected() : undefined}
                   onMouseOver={() => setHovered("tree:" + row.id)}
                   onMouseOut={() => {
                     del.cancel()
@@ -664,29 +669,27 @@ export default Plugin.define({
                   onMouseDown={(e: any) => {
                     if (!row.id || e.button !== 0) return
                     if (onDelete(e)) return del.press(row.id)
-                    if (projectEl && e.y === projectEl.y && e.x >= projectEl.x) return openProject(row.project)
+                    if (projectEl && e.y === projectEl.y && e.x >= projectEl.x && e.x < projectEl.x + projectEl.width)
+                      return openProject(row.project)
                     ctx.ui.router.navigate({ type: "session", sessionID: row.id })
                   }}
                   onMouseUp={(e: any) => del.release(onDelete(e) ? row.id : undefined, e)}
                 >
                   <box flexDirection="row" height={1} overflow="hidden">
                     {/* Keep the hit target mounted: replacing it on hover fires mouse-out. */}
-                    <text width={2} flexShrink={0} selectable={false} fg={c.attention()}>{button() ? "× " : "  "}</text>
-                    <text flexShrink={0} fg={fg()}>{lead()}</text>
-                    <text fg={fg()} attributes={current() ? 1 : 0} wrapMode="none" truncate>
-                      {title()[0]}
+                    <text width={1} flexShrink={0} selectable={false} fg={button() ? c.attention() : c.accent()}>{button() ? "×" : bar()}</text>
+                    <text flexShrink={0} fg={fg()}>{indent + mark()}</text>
+                    <text fg={c.text()} attributes={current() ? 1 : 0} wrapMode="none" truncate>
+                      {title()}
                     </text>
                   </box>
                   <box flexDirection="row" height={1} overflow="hidden">
-                    <text flexShrink={0} fg={row.model ? (PROVIDER_COLOR[row.model.provider] ?? OTHER_PROVIDER) : c.faint()}>
-                      {indent + (row.model?.tag ?? "").padEnd(3) + " "}
+                    <text flexShrink={0} fg={c.accent()}>{bar() + indent + "  "}</text>
+                    <text ref={(el: any) => (projectEl = el)} wrapMode="none" truncate fg={button() ? c.accent() : c.muted()}>
+                      {project}
                     </text>
-                    <text flexGrow={1} fg={fg()} attributes={current() ? 1 : 0} wrapMode="none" truncate>
-                      {title()[1]}
-                    </text>
-                    <text ref={(el: any) => (projectEl = el)} width={projectWidth() + 1} flexShrink={0} wrapMode="none" truncate fg={button() ? c.accent() : c.faint()}>
-                      {" " + project}
-                    </text>
+                    <box flexGrow={1} />
+                    <text flexShrink={0} fg={c.muted()}>{" " + elapsed()}</text>
                   </box>
                 </box>
               )
