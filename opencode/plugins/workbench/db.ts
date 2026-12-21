@@ -83,13 +83,14 @@ export function sessionTree(rootLimit: number, pinnedRoot = "", waiting = new Se
          select id, parent_id from session_v2 where id in (select value from json_each(?3))
          union
          select s.id, s.parent_id from session_v2 s join prompts p on s.id = p.parent_id
-       ), runs as (${ITERATIONS}), workers as (${WORKERS}), roots as (
+       ), runs as (${ITERATIONS}), workers as (${WORKERS}), visible as (
          select id from (
            select id from session_v2 s
            where parent_id is null and time_archived is null
            order by ${ACTIVITY} desc, s.id limit ?1
          )
          union select ?2
+         union select id from prompts
          union select id from runs
          union select id from workers where running > 0 or queued
          union select s.id from session_v2 s where s.time_archived is null and ${UNREAD}
@@ -100,7 +101,7 @@ export function sessionTree(rootLimit: number, pinnedRoot = "", waiting = new Se
        from session_v2 s left join project p on p.id = s.project_id left join runs r on r.id = s.id
        left join workers w on w.id = s.id
        where s.time_archived is null
-         and (s.id in (select id from roots) or s.id in (select id from prompts))
+          and s.id in (select id from visible)
         order by updated desc, s.id`,
     )
     .all(rootLimit, pinnedRoot, JSON.stringify([...waiting])) as any[]
@@ -191,7 +192,7 @@ export function sessionProjects(): string[] {
 export function projectSessions(directory: string): ProjectSession[] {
   const rows = open()
     .query(
-       `select s.id, s.directory, s.title, s.time_created as created, s.time_updated as updated,
+       `select s.id, s.directory, s.title, s.time_created as created, ${ACTIVITY} as updated,
               ${FAMILY_STATUS},
               json_extract(s.model, '$.id') as modelID, json_extract(s.model, '$.providerID') as providerID,
               coalesce(w.total, 0) as children,
@@ -199,7 +200,7 @@ export function projectSessions(directory: string): ProjectSession[] {
        from session_v2 s left join project p on p.id = s.project_id left join (${ITERATIONS}) r on r.id = s.id
        left join (${WORKERS}) w on w.id = s.id
        where ${PROJECT_DIR} = ?1 and s.parent_id is null and s.time_archived is null
-       order by s.time_updated desc`,
+       order by updated desc, s.id`,
     )
     .all(directory) as any[]
   return rows.map((r) => ({ ...r, busy: Boolean(r.busy), unread: Boolean(r.unread), iterating: Boolean(r.iterating) }))
