@@ -27,7 +27,7 @@
 // - Status file for the Hammerspoon menu bar (see hammerspoon/opencode.lua).
 import { Plugin } from "@opencode/plugin/tui"
 import { useKeyboard } from "@opentui/solid"
-import { createMemo, createSignal, For, Show, onCleanup } from "solid-js"
+import { createMemo, createSelector, createSignal, For, Show, onCleanup } from "solid-js"
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
@@ -355,6 +355,7 @@ export default Plugin.define({
 
     // List and conversation actions share the same confirmation and cleanup.
     const [hovered, setHovered] = createSignal("")
+    const isHovered = createSelector(hovered)
     // Opening on mouse-down makes the same click's release dismiss the dialog.
     // Require a press and release on the same ×, even if the list refreshed.
     const rowDelete = (after: () => void) => {
@@ -607,7 +608,7 @@ export default Plugin.define({
                     <text flexGrow={1} wrapMode="none" truncate fg={active() || isTarget() ? c.text() : c.accent()} attributes={active() || isTarget() ? 1 : 0}>
                       {(active() ? "▸ " : "  ") + row.label}
                     </text>
-                    <text flexShrink={0} fg={hovered() === "group:" + row.dir ? c.text() : c.faint()}>+</text>
+                    <text flexShrink={0} fg={isHovered("group:" + row.dir) ? c.text() : c.faint()}>+</text>
                   </box>
                 )
               }
@@ -621,7 +622,7 @@ export default Plugin.define({
                 return row.depth ? "└ " : row.worktree ? "⎇ " : "· "
               }
               const fg = () => (needsInput() ? c.attention() : row.busy ? c.busy() : row.unread ? c.accent() : current() ? c.text() : c.muted())
-              const button = () => hovered() === "tree:" + row.id
+              const button = () => isHovered("tree:" + row.id)
               const lead = () => indent.slice(2) + mark()
               // opentui delivers the click to the row, not to the button
               // inside it, so the row checks whether it landed on the button.
@@ -802,6 +803,7 @@ export default Plugin.define({
           return keepEntries(out)
         })
         const [sel, setSel] = createSignal(0)
+        const isSelected = createSelector(sel)
         let scroller: any
         const keepInView = (index: number) => {
           const line = entries().findIndex((e) => e.kind === "session" && e.index === index)
@@ -869,8 +871,8 @@ export default Plugin.define({
                   {(entry) => {
                     if (entry.kind === "bucket") return <text fg={c.accent()}>{entry.label}</text>
                     const s = () => sessions()[entry.index]
-                    const selected = () => sel() === entry.index
-                    const button = () => (hovered() === "page:" + s()?.id ? "× " : "")
+                    const selected = () => isSelected(entry.index)
+                    const button = () => (isHovered("page:" + s()?.id) ? "× " : "")
                     const needsInput = () => waiting().has(s()?.id)
                     const mark = () => (needsInput() ? "! " : s()?.unread ? "◆ " : s()?.iterating ? "◷ " : s()?.busy ? "● " : s() && s()!.directory !== directory() ? "⎇ " : "  ")
                     const fg = () => (needsInput() ? c.attention() : s()?.busy ? c.busy() : s()?.unread ? c.accent() : selected() ? c.text() : c.muted())
