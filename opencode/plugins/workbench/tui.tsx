@@ -27,7 +27,7 @@
 // - Status file for the Hammerspoon menu bar (see hammerspoon/opencode.lua).
 import { Plugin } from "@opencode/plugin/tui"
 import { useKeyboard } from "@opentui/solid"
-import { createMemo, createSelector, createSignal, For, Show, onCleanup } from "solid-js"
+import { createMemo, createSelector, createSignal, For, Show, onCleanup, untrack } from "solid-js"
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
@@ -826,7 +826,9 @@ export default Plugin.define({
           })
           return { entries: keepEntries(out), lines, indices }
         })
-        const [selectedID, selectID] = createSignal(sessions()[0]?.id)
+        // Reading the initial list in the route's render scope subscribes the
+        // whole route to reorders and resets the keyboard selection.
+        const [selectedID, selectID] = createSignal(untrack(sessions)[0]?.id ?? "")
         const sel = createMemo(() => layout().indices.get(selectedID()) ?? 0)
         const isSelected = createSelector(sel)
         let scroller: any
