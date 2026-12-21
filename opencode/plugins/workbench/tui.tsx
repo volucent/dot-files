@@ -38,7 +38,7 @@ import { loadTitled, markTitled, reviewTitle } from "./titles"
 import { loadSettings, saveSettings, type Settings } from "./settings"
 import { cleanupSession, reviewWithAstra } from "./session-actions"
 import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, installFinderLinks, openLocal, type Remote, type Review } from "./links"
-import { historyReader, sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil, type SessionRow, type Subagent, type Usage } from "./db"
+import { historyReader, sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageReader, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil, type SessionRow, type Subagent, type Usage } from "./db"
 
 const REFRESH_MS = 3000
 const PROJECT_REFRESH_MS = 30_000
@@ -252,6 +252,7 @@ export default Plugin.define({
   id: "local.workbench",
   setup(context) {
     const ctx: any = context
+    const readUsage = usageReader(REFRESH_MS)
     const color = (pick: (t: any) => string | undefined, fallback: string) => () => {
       try {
         return pick(ctx.theme) ?? fallback
@@ -1027,9 +1028,7 @@ export default Plugin.define({
         }
         const stats = poll(() => ({
           tree: usageOfTree(root()),
-          today: usageSince(startOfDay()),
-          week: usageSince(Date.now() - 7 * 86400_000),
-          models: modelsSince(startOfDay()),
+          ...readUsage(startOfDay()),
         }))
         // Ticket and MR/PR/branch links, looked up in the background.
         const [links, setLinks] = createSignal<Links>({ root: "" })
@@ -1057,7 +1056,7 @@ export default Plugin.define({
           const b = L().branch
           return b && L().remote && !["main", "master", "develop", "dev", "trunk"].includes(b) ? b : undefined
         }
-        const line = (label: string, u: Usage | undefined, extra = "") =>
+        const line = (label: string, u: Pick<Usage, "input" | "output" | "cost"> | undefined, extra = "") =>
           u ? `${label.padEnd(8)}${fmt(u.input + u.output).padStart(5)}${u.cost > 0 ? `  $${u.cost.toFixed(2)}` : ""}${extra}` : label
         const retainSubs = stableRows<Subagent>((s) => s.id)
         const subs = poll(() => retainSubs(subagents(root())), 2000)

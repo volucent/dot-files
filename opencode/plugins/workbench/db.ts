@@ -16,14 +16,18 @@ function open(): Database {
   return db
 }
 
-// On this read-only connection data_version changes when another connection
-// commits. A timer can expire without a write; refresh at the first expiry.
+// On this read-only connection data_version changes when another connection commits.
+function dataVersion() {
+  return (open().query("pragma data_version").get() as { data_version: number }).data_version
+}
+
+// A timer can expire without a write; refresh at the first expiry.
 export function historyReader<Args extends unknown[], Row extends { refreshAt: number | null }>(
   read: (...args: Args) => Row[],
 ) {
   let last: { version: number; args: Args; rows: Row[]; expires: number } | undefined
   return (...args: Args) => {
-    const { data_version: version } = open().query("pragma data_version").get() as { data_version: number }
+    const version = dataVersion()
     if (last && version === last.version && Date.now() < last.expires && Bun.deepEquals(args, last.args)) return last.rows
     const rows = read(...args)
     const expires = rows.reduce((next, row) => Math.min(next, row.refreshAt ?? Infinity), Infinity)
@@ -136,21 +140,25 @@ export type Usage = {
   sessions: number
 }
 
-const USAGE_COLUMNS = `
+const TOTAL_COLUMNS = `
   coalesce(sum(json_extract(data, '$.tokens.input')), 0) as input,
   coalesce(sum(json_extract(data, '$.tokens.output')), 0) as output,
+  coalesce(sum(json_extract(data, '$.cost')), 0) as cost,
+  count(distinct session_id) as sessions`
+
+const USAGE_COLUMNS = `${TOTAL_COLUMNS},
   coalesce(sum(json_extract(data, '$.tokens.reasoning')), 0) as reasoning,
   coalesce(sum(json_extract(data, '$.tokens.cache.read')), 0) as cacheRead,
   coalesce(sum(json_extract(data, '$.tokens.cache.write')), 0) as cacheWrite,
-  coalesce(sum(json_extract(data, '$.cost')), 0) as cost,
-  count(*) as messages,
-  count(distinct session_id) as sessions`
+  count(*) as messages`
 
-// Usage of every assistant message since `sinceMs`.
-export function usageSince(sinceMs: number): Usage {
+// Global totals only need the fields displayed on the Today and 7 days lines.
+type Totals = Pick<Usage, "input" | "output" | "cost" | "sessions">
+function usageSince(sinceMs: number) {
   return open()
-    .query(`select ${USAGE_COLUMNS} from session_message where type = 'assistant' and time_created >= ?1`)
-    .get(sinceMs) as Usage
+    .query(`select ${TOTAL_COLUMNS}, min(time_created) as oldest
+            from session_message where type = 'assistant' and time_created >= ?1`)
+    .get(sinceMs) as Totals & { oldest: number | null }
 }
 
 // Usage of a session and all of its descendants.
@@ -168,7 +176,7 @@ export function usageOfTree(rootID: string): Usage & { children: number } {
 }
 
 // Tokens per model since `sinceMs`, biggest first.
-export function modelsSince(sinceMs: number): Array<{ model: string; tokens: number }> {
+function modelsSince(sinceMs: number): Array<{ model: string; tokens: number }> {
   return open()
     .query(
       `select json_extract(data, '$.model.id') as model,
@@ -177,6 +185,26 @@ export function modelsSince(sinceMs: number): Array<{ model: string; tokens: num
        group by model order by tokens desc limit 3`,
     )
     .all(sinceMs) as any[]
+}
+
+// The sidebar remounts when switching threads. Share global totals across those
+// mounts, but expire them at midnight or when a message leaves the rolling week.
+const WEEK = 7 * 86400_000
+export function usageReader(refreshMs: number) {
+  const load = (day: number, now: number, version: number) => ({
+    day, now, version, today: usageSince(day), week: usageSince(now - WEEK), models: modelsSince(day),
+  })
+  let last: ReturnType<typeof load> | undefined
+  return (day: number) => {
+    const now = Date.now()
+    const version = dataVersion()
+    if (!last || day !== last.day || now < last.now ||
+        (last.week.oldest !== null && last.week.oldest < now - WEEK) ||
+        (version !== last.version && now - last.now >= refreshMs)) {
+      last = load(day, now, version)
+    }
+    return last
+  }
 }
 
 export type ProjectSession = {

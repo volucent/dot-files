@@ -14,7 +14,7 @@ const previous = process.env.OPENCODE_DB
 process.env.OPENCODE_DB = join(root, "test.db")
 const db = new Database(process.env.OPENCODE_DB)
 const { cleanupSession, reviewWithAstra } = await import("../plugins/workbench/session-actions")
-const { historyReader } = await import("../plugins/workbench/db")
+const { historyReader, usageReader } = await import("../plugins/workbench/db")
 afterAll(() => {
   db.close()
   if (previous === undefined) delete process.env.OPENCODE_DB
@@ -46,6 +46,32 @@ test("idle history refreshes on external writes, prompt changes and timer expiry
     const expired = read(new Set(["child"]))
     expect(expired[0].refreshAt).toBeNull()
     expect(read(new Set(["child"]))).toBe(expired)
+  } finally {
+    setSystemTime()
+  }
+})
+
+test("usage refreshes after writes, at midnight and when the oldest message leaves the week", () => {
+  db.exec("create table session_message(session_id, type, time_created, data)")
+  const read = usageReader(3000)
+  const day = new Date(2026, 1, 10).getTime()
+  const add = (at: number) => db.run("insert into session_message values('a','assistant',?,?)",
+    [at, JSON.stringify({ tokens: { input: 10, output: 5 }, model: { id: "example" } })])
+  try {
+    setSystemTime(new Date(day))
+    add(day - 7 * 86400_000 + 5000)
+    const initial = read(day)
+    expect(initial.week.input).toBe(10)
+    add(day)
+    expect(read(day)).toBe(initial)
+    setSystemTime(new Date(day + 3000))
+    expect(read(day).week.input).toBe(20)
+    expect(read(day).models).toEqual([{ model: "example", tokens: 15 }])
+    setSystemTime(new Date(day + 6000))
+    expect(read(day).week.input).toBe(10)
+    expect(read(day).today.input).toBe(10)
+    setSystemTime(new Date(day + 86400_000))
+    expect(read(day + 86400_000).today.input).toBe(0)
   } finally {
     setSystemTime()
   }
