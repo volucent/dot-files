@@ -32,7 +32,7 @@ import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { modelTag, type ModelTag } from "./model"
-import { stableRows } from "./rows"
+import { stableRows, threadTitle } from "./rows"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadTitled, markTitled, reviewTitle } from "./titles"
 import { loadSettings, saveSettings, type Settings } from "./settings"
@@ -625,7 +625,7 @@ export default Plugin.define({
                   </box>
                 )
               }
-              const indent = "  ".repeat(row.depth + 1)
+              const indent = "  ".repeat(row.depth)
               const current = () => row.id === currentSession()
               const needsInput = () => waiting().has(row.id)
               const mark = () => {
@@ -636,20 +636,26 @@ export default Plugin.define({
               }
               const fg = () => (needsInput() ? c.attention() : row.busy ? c.busy() : row.unread ? c.accent() : current() ? c.text() : c.muted())
               const button = () => isHovered("tree:" + row.id)
-              const lead = () => indent.slice(2) + mark()
+              const lead = () => indent + mark()
               // opentui delivers the click to the row, not to the button
               // inside it, so the row checks whether it landed on the button.
               let rowEl: any
               let projectEl: any
               const project = basename(row.project) || row.project
-              const projectWidth = () => Math.min(project.length, Math.floor(width() / 3))
+              const projectWidth = () => Math.min(Bun.stringWidth(project), Math.floor(width() / 3))
+              const title = createMemo(() => {
+                // Allow for panel padding and scrollbar, then each line's gutter.
+                const available = width() - 2 - indent.length
+                return threadTitle(row.title, available - 2 - mark().length, available - 4 - projectWidth() - 1)
+              })
               const del = rowDelete(tree.refresh)
-              const onDelete = (e: any) => button() && e.x >= rowEl.x && e.x < rowEl.x + 2
+              const onDelete = (e: any) => button() && e.y === rowEl.y && e.x >= rowEl.x && e.x < rowEl.x + 2
               return (
                 <box
                   ref={(el: any) => (rowEl = el)}
-                  height={1}
-                  flexDirection="row"
+                  height={2}
+                  flexShrink={0}
+                  flexDirection="column"
                   onMouseOver={() => setHovered("tree:" + row.id)}
                   onMouseOut={() => {
                     del.cancel()
@@ -658,25 +664,30 @@ export default Plugin.define({
                   onMouseDown={(e: any) => {
                     if (!row.id || e.button !== 0) return
                     if (onDelete(e)) return del.press(row.id)
-                    if (projectEl && e.x >= projectEl.x) return openProject(row.project)
+                    if (projectEl && e.y === projectEl.y && e.x >= projectEl.x) return openProject(row.project)
                     ctx.ui.router.navigate({ type: "session", sessionID: row.id })
                   }}
                   onMouseUp={(e: any) => del.release(onDelete(e) ? row.id : undefined, e)}
                 >
-                  <box flexDirection="row" height={1} flexGrow={1} flexBasis={0} overflow="hidden">
+                  <box flexDirection="row" height={1} overflow="hidden">
                     {/* Keep the hit target mounted: replacing it on hover fires mouse-out. */}
                     <text width={2} flexShrink={0} selectable={false} fg={c.attention()}>{button() ? "× " : "  "}</text>
                     <text flexShrink={0} fg={fg()}>{lead()}</text>
-                    <text flexShrink={0} fg={row.model ? (PROVIDER_COLOR[row.model.provider] ?? OTHER_PROVIDER) : c.faint()}>
-                      {(row.model?.tag ?? "").padEnd(3) + " "}
-                    </text>
                     <text fg={fg()} attributes={current() ? 1 : 0} wrapMode="none" truncate>
-                      {row.title}
+                      {title()[0]}
                     </text>
                   </box>
-                  <text ref={(el: any) => (projectEl = el)} width={projectWidth() + 1} flexShrink={0} fg={button() ? c.accent() : c.faint()}>
-                    {" " + cut(project, projectWidth())}
-                  </text>
+                  <box flexDirection="row" height={1} overflow="hidden">
+                    <text flexShrink={0} fg={row.model ? (PROVIDER_COLOR[row.model.provider] ?? OTHER_PROVIDER) : c.faint()}>
+                      {indent + (row.model?.tag ?? "").padEnd(3) + " "}
+                    </text>
+                    <text flexGrow={1} fg={fg()} attributes={current() ? 1 : 0} wrapMode="none" truncate>
+                      {title()[1]}
+                    </text>
+                    <text ref={(el: any) => (projectEl = el)} width={projectWidth() + 1} flexShrink={0} wrapMode="none" truncate fg={button() ? c.accent() : c.faint()}>
+                      {" " + project}
+                    </text>
+                  </box>
                 </box>
               )
             }}
