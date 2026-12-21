@@ -2,7 +2,7 @@
 // Workbench: a Claude-desktop-like layout for opencode, built only on
 // opencode's plugin API and its own database (no third-party code).
 //
-// - Left: every recent session grouped by project, with subsessions nested.
+// - Left: recent sessions across projects, or an alphabetical project directory.
 //   opencode has no left-side slot, so this panel is drawn over the built-in
 //   vertical tab column (cli.json: tabs.mode "on", tabs.layout "vertical"),
 //   which reserves the space. It measures that column, so width changes are
@@ -11,11 +11,11 @@
 //   sessions (scroll, ↑↓/jk, enter to open, esc to go back).
 // - New sessions start in a fresh git worktree by default (Ctrl+X N, which ⌘N
 //   sends). Opt the next one out in the right panel; set a project's default
-//   on its page. Sessions are grouped by project, worktrees included (⎇).
+//   on its page. Project history includes worktrees (⎇).
 // - The repo a new session goes to follows what you are looking at, not where
 //   opencode was started: the open session's project, the open project page,
 //   or else the project you worked in last. The right panel names it, the left
-//   panel highlights its group, and "+" on any group starts a session there.
+//   panel highlights it in Projects, and "+" starts a session there.
 // - Right panel footer: for a worktree session, the repo it belongs to.
 // - Right: the session's Linear ticket and its GitLab/GitHub MR, PR or branch
 //   (click to open), worktree status, and usage
@@ -37,7 +37,7 @@ import { loadTitled, markTitled, reviewTitle } from "./titles"
 import { loadSettings, saveSettings, type Settings } from "./settings"
 import { cleanupSession, reviewWithAstra } from "./session-actions"
 import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, installFinderLinks, openLocal, type Remote, type Review } from "./links"
-import { sessionTree, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil, type SessionRow, type Subagent, type Usage } from "./db"
+import { sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil, type SessionRow, type Subagent, type Usage } from "./db"
 
 const REFRESH_MS = 3000
 const ROOT_LIMIT = 40
@@ -209,33 +209,27 @@ function poll<T>(read: () => T, ms = REFRESH_MS): (() => { value?: T; error?: st
 
 type Row =
   | { kind: "section"; label: string }
-  | { kind: "reviewProject"; label: string; dir: string }
   | { kind: "group"; label: string; dir: string }
-  | { kind: "session"; id: string; title: string; depth: number; busy: boolean; unread: boolean; iterating: boolean; workers: number; model?: ModelTag; worktree: boolean }
+  | { kind: "session"; id: string; project: string; title: string; depth: number; busy: boolean; unread: boolean; iterating: boolean; workers: number; model?: ModelTag; worktree: boolean }
 
 // Subsessions are hidden unless they wait for your input (a permission or a
 // question), or lead to one that does. Roots always show.
-function buildRows(sessions: SessionRow[], currentRoot: string, waiting: Set<string>): Row[] {
+function buildRows(sessions: SessionRow[], waiting: Set<string>): Row[] {
   const byParent = new Map<string, SessionRow[]>()
-  const groups = new Map<string, SessionRow[]>()
   for (const s of sessions) {
     if (s.parentID) {
       const list = byParent.get(s.parentID) ?? []
       list.push(s)
       byParent.set(s.parentID, list)
-    } else {
-      const list = groups.get(s.project) ?? []
-      list.push(s)
-      groups.set(s.project, list)
     }
   }
   const needsYou = (s: SessionRow): boolean => waiting.has(s.id) || (byParent.get(s.id) ?? []).some(needsYou)
   const rows: Row[] = []
   const add = (s: SessionRow, depth: number) => {
-    rows.push({ kind: "session", id: s.id, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, unread: s.unread, iterating: s.iterating, workers: s.workers, model: modelTag(s.modelID, s.providerID), worktree: s.directory !== s.project })
+    rows.push({ kind: "session", id: s.id, project: s.project, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, unread: s.unread, iterating: s.iterating, workers: s.workers, model: modelTag(s.modelID, s.providerID), worktree: s.directory !== s.project })
     for (const k of byParent.get(s.id) ?? []) if (needsYou(k)) add(k, depth + 1)
   }
-  // Pin actionable sessions above the project cutoff, with prompts first.
+  // Preserve activity order within each section, with prompts taking priority.
   const roots = sessions.filter((s) => !s.parentID)
   const input = roots.filter(needsYou)
   const review = roots.filter((s) => s.unread && !needsYou(s))
@@ -246,19 +240,10 @@ function buildRows(sessions: SessionRow[], currentRoot: string, waiting: Set<str
   }
   if (review.length) {
     rows.push({ kind: "section", label: `To review (${review.length})` })
-    for (const [dir, items] of Map.groupBy(review, (s) => s.project)) {
-      rows.push({ kind: "reviewProject", label: basename(dir) || dir, dir })
-      for (const s of items) add(s, 1)
-    }
+    for (const s of review) add(s, 0)
   }
-  const currentDir = sessions.find((s) => s.id === currentRoot)?.project
-  const ordered = [...groups].sort(([a], [b]) => Number(b === currentDir) - Number(a === currentDir))
-  for (const [dir, roots] of ordered) {
-    rows.push({ kind: "group", label: basename(dir) || dir, dir })
-    const shown = roots.filter((r) => !pinned.has(r)).slice(0, 6)
-    for (const r of roots) if ((r.id === currentRoot || r.iterating || r.workers) && !pinned.has(r) && !shown.includes(r)) shown.push(r)
-    for (const r of shown) add(r, 0)
-  }
+  if (pinned.size && pinned.size < roots.length) rows.push({ kind: "section", label: "Recent" })
+  for (const s of roots) if (!pinned.has(s)) add(s, 0)
   return rows
 }
 
@@ -553,26 +538,47 @@ export default Plugin.define({
           return id
         }
       }
-      const tree = poll(() => {
+      const [projects, setProjects] = createSignal(!!pageDir())
+      const tree = poll((): Row[] => {
+        if (projects()) {
+          return sessionProjects()
+            .map((dir) => ({ kind: "group" as const, dir, label: basename(dir) || dir }))
+            .sort((a, b) => a.label.localeCompare(b.label) || a.dir.localeCompare(b.dir))
+        }
         const sessions = sessionTree(ROOT_LIMIT, currentRoot(), waiting())
         for (const s of sessions) if (s.title) titles.set(s.id, s.title)
-        return buildRows(sessions, currentRoot(), waiting())
+        return buildRows(sessions, waiting())
       })
-      const rows = () => (tree().value ?? []).slice(0, props.height() - 2)
+      let scroller: any
+      const showProjects = (next: boolean) => {
+        if (projects() === next) return
+        setProjects(next)
+        tree.refresh()
+        if (scroller) scroller.scrollTop = 0
+      }
       // The project a new session would go to right now (see currentProject).
       const target = createMemo(() => currentProject())
+      const historyLabel = () => {
+        if (projects()) return width() >= 18 ? "‹ Recent" : "Recent"
+        return width() >= 20 && tree().value?.[0]?.kind === "section" ? "Sessions" : "Recent"
+      }
       return (
-        <box flexDirection="column">
-          <text fg={c.muted()}>{cut("Sessions", width() - 2)}</text>
+        <box flexDirection="column" height={Math.max(2, props.height())}>
+          <box flexDirection="row" height={1} justifyContent="space-between">
+            <text fg={projects() ? c.accent() : c.text()} attributes={projects() ? 0 : 1} onMouseDown={() => showProjects(false)}>
+              {historyLabel()}
+            </text>
+            <text fg={projects() ? c.text() : c.accent()} attributes={projects() ? 1 : 0} onMouseDown={() => showProjects(true)}>
+              {!projects() && width() >= 18 ? "Projects ›" : "Projects"}
+            </text>
+          </box>
           <Show when={tree().error}>
             <text fg={c.attention()}>{cut("db: " + tree().error, width() - 2)}</text>
           </Show>
-          <For each={rows()}>
+          <scrollbox ref={(el: any) => (scroller = el)} flexGrow={1}>
+          <For each={tree().value ?? []}>
             {(row) => {
               if (row.kind === "section") return <text fg={c.text()} attributes={1}>{cut(row.label, width() - 2)}</text>
-              if (row.kind === "reviewProject") {
-                return <text fg={c.accent()} onMouseUp={() => openProject(row.dir)}>{cut("  ▾ " + row.label, width() - 2)}</text>
-              }
               if (row.kind === "group") {
                 const active = () => pageDir() === row.dir
                 // Where ⌘N goes: this group's name is bright and bold.
@@ -580,7 +586,7 @@ export default Plugin.define({
                 // "+" at the right end starts a session in this project; the
                 // click lands on the row, so it checks the x position.
                 let groupEl: any
-                const plusAt = () => (groupEl?.x ?? 0) + width() - 3
+                const plusAt = () => groupEl.x + groupEl.width - 1
                 return (
                   <box
                     ref={(el: any) => (groupEl = el)}
@@ -593,10 +599,10 @@ export default Plugin.define({
                       else openProject(row.dir)
                     }}
                   >
-                    <text fg={active() || isTarget() ? c.text() : c.accent()} attributes={active() || isTarget() ? 1 : 0}>
-                      {cut((active() ? "▸ " : "▾ ") + row.label, width() - 5).padEnd(width() - 4)}
+                    <text flexGrow={1} wrapMode="none" truncate fg={active() || isTarget() ? c.text() : c.accent()} attributes={active() || isTarget() ? 1 : 0}>
+                      {(active() ? "▸ " : "  ") + row.label}
                     </text>
-                    <text fg={hovered() === "group:" + row.dir ? c.text() : c.faint()}>+</text>
+                    <text flexShrink={0} fg={hovered() === "group:" + row.dir ? c.text() : c.faint()}>+</text>
                   </box>
                 )
               }
@@ -615,6 +621,9 @@ export default Plugin.define({
               // opentui delivers the click to the row, not to the button
               // inside it, so the row checks whether it landed on the button.
               let rowEl: any
+              let projectEl: any
+              const project = basename(row.project) || row.project
+              const projectWidth = () => Math.min(project.length, Math.floor(width() / 3))
               const del = rowDelete(tree.refresh)
               const onDelete = (e: any) => button() && e.x >= rowEl.x && e.x < rowEl.x + 2
               return (
@@ -630,25 +639,30 @@ export default Plugin.define({
                   onMouseDown={(e: any) => {
                     if (!row.id || e.button !== 0) return
                     if (onDelete(e)) return del.press(row.id)
+                    if (projectEl && e.x >= projectEl.x) return openProject(row.project)
                     ctx.ui.router.navigate({ type: "session", sessionID: row.id })
                   }}
                   onMouseUp={(e: any) => del.release(onDelete(e) ? row.id : undefined, e)}
                 >
-                  <box flexDirection="row" height={1} flexGrow={1}>
+                  <box flexDirection="row" height={1} flexGrow={1} flexBasis={0} overflow="hidden">
                     {/* Keep the hit target mounted: replacing it on hover fires mouse-out. */}
-                    <text width={2} selectable={false} fg={c.attention()}>{button() ? "× " : "  "}</text>
-                    <text fg={fg()}>{lead()}</text>
-                    <text fg={row.model ? (PROVIDER_COLOR[row.model.provider] ?? OTHER_PROVIDER) : c.faint()}>
+                    <text width={2} flexShrink={0} selectable={false} fg={c.attention()}>{button() ? "× " : "  "}</text>
+                    <text flexShrink={0} fg={fg()}>{lead()}</text>
+                    <text flexShrink={0} fg={row.model ? (PROVIDER_COLOR[row.model.provider] ?? OTHER_PROVIDER) : c.faint()}>
                       {(row.model?.tag ?? "").padEnd(3) + " "}
                     </text>
-                    <text fg={fg()} attributes={current() ? 1 : 0}>
-                      {cut(row.title, width() - 2 - (2 + lead().length) - 4)}
+                    <text fg={fg()} attributes={current() ? 1 : 0} wrapMode="none" truncate>
+                      {row.title}
                     </text>
                   </box>
+                  <text ref={(el: any) => (projectEl = el)} width={projectWidth() + 1} flexShrink={0} fg={button() ? c.accent() : c.faint()}>
+                    {" " + cut(project, projectWidth())}
+                  </text>
                 </box>
               )
             }}
           </For>
+          </scrollbox>
         </box>
       )
     }

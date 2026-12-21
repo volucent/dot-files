@@ -72,6 +72,9 @@ export type SessionRow = {
   providerID?: string
 }
 
+// Viewing a thread can update metadata. Only creation and turns count as activity.
+const ACTIVITY = `max(s.time_created, coalesce(s.time_busy, 0), coalesce(s.time_idle, 0))`
+
 // Keep pending prompts and unseen results even outside the recent window.
 export function sessionTree(rootLimit: number, pinnedRoot = "", waiting = new Set<string>()): SessionRow[] {
   const rows = open()
@@ -82,9 +85,9 @@ export function sessionTree(rootLimit: number, pinnedRoot = "", waiting = new Se
          select s.id, s.parent_id from session_v2 s join prompts p on s.id = p.parent_id
        ), runs as (${ITERATIONS}), workers as (${WORKERS}), roots as (
          select id from (
-           select id from session_v2
+           select id from session_v2 s
            where parent_id is null and time_archived is null
-           order by time_updated desc limit ?1
+           order by ${ACTIVITY} desc, s.id limit ?1
          )
          union select ?2
          union select id from runs
@@ -92,13 +95,13 @@ export function sessionTree(rootLimit: number, pinnedRoot = "", waiting = new Se
          union select s.id from session_v2 s where s.time_archived is null and ${UNREAD}
        )
        select s.id, s.parent_id as parentID, s.directory, ${PROJECT_DIR} as project, s.title,
-               ${FAMILY_STATUS}, s.time_updated as updated,
+               ${FAMILY_STATUS}, ${ACTIVITY} as updated,
               json_extract(s.model, '$.id') as modelID, json_extract(s.model, '$.providerID') as providerID
        from session_v2 s left join project p on p.id = s.project_id left join runs r on r.id = s.id
        left join workers w on w.id = s.id
        where s.time_archived is null
          and (s.id in (select id from roots) or s.id in (select id from prompts))
-       order by s.time_updated desc`,
+        order by updated desc, s.id`,
     )
     .all(rootLimit, pinnedRoot, JSON.stringify([...waiting])) as any[]
   return rows.map((r) => ({ ...r, busy: Boolean(r.busy), unread: Boolean(r.unread), iterating: Boolean(r.iterating) }))
@@ -172,6 +175,16 @@ export type ProjectSession = {
   providerID?: string
   children: number
   tokens: number
+}
+
+// The directory includes projects outside the recent window.
+export function sessionProjects(): string[] {
+  const rows = open().query(
+    `select distinct ${PROJECT_DIR} as dir
+     from session_v2 s left join project p on p.id = s.project_id
+     where s.parent_id is null and s.time_archived is null`,
+  ).all() as { dir: string }[]
+  return rows.map((r) => r.dir)
 }
 
 // Every top-level session in one project (its worktrees included), newest first.
