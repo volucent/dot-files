@@ -14,6 +14,7 @@ const previous = process.env.OPENCODE_DB
 process.env.OPENCODE_DB = join(root, "test.db")
 const db = new Database(process.env.OPENCODE_DB)
 const { cleanupSession, reviewWithAstra } = await import("../plugins/workbench/session-actions")
+const { historyReader } = await import("../plugins/workbench/db")
 afterAll(() => {
   db.close()
   if (previous === undefined) delete process.env.OPENCODE_DB
@@ -24,6 +25,24 @@ afterAll(() => {
 function git(...args: string[]) {
   execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: root, stdio: "pipe" })
 }
+
+test("idle history refreshes on external writes, prompt changes and timer expiry", () => {
+  let reads = 0
+  let running = false
+  const read = historyReader((waiting: Set<string>) => [{ iterating: running, waiting, revision: ++reads }])
+  const idle = read(new Set())
+  expect(read(new Set())).toBe(idle)
+  const prompt = read(new Set(["child"]))
+  expect(prompt).not.toBe(idle)
+  expect(read(new Set(["child"]))).toBe(prompt)
+  running = true
+  db.exec("create table history_change(id)")
+  expect(read(new Set(["child"]))[0].iterating).toBe(true)
+  running = false
+  const expired = read(new Set(["child"]))
+  expect(expired[0].iterating).toBe(false)
+  expect(read(new Set(["child"]))).toBe(expired)
+})
 
 test("cleanup requires a fresh confirmation, keeps shared files, and moves the conversation before removing its worktree", async () => {
   git("init", project)

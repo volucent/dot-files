@@ -38,7 +38,7 @@ import { loadTitled, markTitled, reviewTitle } from "./titles"
 import { loadSettings, saveSettings, type Settings } from "./settings"
 import { cleanupSession, reviewWithAstra } from "./session-actions"
 import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, installFinderLinks, openLocal, type Remote, type Review } from "./links"
-import { sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil, type SessionRow, type Subagent, type Usage } from "./db"
+import { historyReader, sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil, type SessionRow, type Subagent, type Usage } from "./db"
 
 const REFRESH_MS = 3000
 const PROJECT_REFRESH_MS = 30_000
@@ -542,6 +542,8 @@ export default Plugin.define({
         }
       }
       const [projects, setProjects] = createSignal(!!pageDir())
+      const readRecent = historyReader(sessionTree)
+      let recent: { sessions: SessionRow[]; rows: Row[] } | undefined
       let directoryRows: Row[] = []
       let refreshDirectoryAt = 0
       const retain = stableRows<Row>((row) => {
@@ -559,9 +561,11 @@ export default Plugin.define({
           refreshDirectoryAt = Date.now() + PROJECT_REFRESH_MS
           return directoryRows
         }
-        const sessions = sessionTree(ROOT_LIMIT, currentRoot(), waiting())
+        const sessions = readRecent(ROOT_LIMIT, currentRoot(), waiting())
+        if (recent?.sessions === sessions) return recent.rows
         for (const s of sessions) if (s.title) titles.set(s.id, s.title)
-        return retain(buildRows(sessions, waiting()))
+        recent = { sessions, rows: retain(buildRows(sessions, waiting())) }
+        return recent.rows
       })
       let scroller: any
       const showProjects = (next: boolean) => {
@@ -797,7 +801,8 @@ export default Plugin.define({
         const leftW = () => (lastBox.x > 16 ? lastBox.x - 1 : 33)
         const midW = () => Math.max(20, screenW() - leftW() - 4)
         const retain = stableRows<ReturnType<typeof projectSessions>[number]>((s) => s.id)
-        const list = poll(() => retain(projectSessions(directory())))
+        const readProject = historyReader(projectSessions)
+        const list = poll(() => retain(readProject(directory())))
         const sessions = () => list().value ?? []
         type Entry = { kind: "bucket"; label: string } | { kind: "session"; index: number }
         const keepEntries = stableRows<Entry>((e) => e.kind === "bucket" ? e.label : String(e.index))

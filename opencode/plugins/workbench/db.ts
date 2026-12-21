@@ -16,6 +16,21 @@ function open(): Database {
   return db
 }
 
+// On this read-only connection data_version changes when another connection
+// commits. Timed runs can expire without a write, so keep polling those.
+export function historyReader<Args extends unknown[], Row extends { iterating: boolean }>(
+  read: (...args: Args) => Row[],
+) {
+  let last: { version: number; args: Args; rows: Row[] } | undefined
+  return (...args: Args) => {
+    const { data_version: version } = open().query("pragma data_version").get() as { data_version: number }
+    if (last && version === last.version && Bun.deepEquals(args, last.args)) return last.rows
+    const rows = read(...args)
+    last = rows.some((row) => row.iterating) ? undefined : { version, args, rows }
+    return rows
+  }
+}
+
 // A session's project folder: the main checkout for git projects (so worktree
 // sessions group with their project), else the session's own folder.
 const PROJECT_DIR = `case when p.vcs = 'git' and p.worktree <> '/' then p.worktree else s.directory end`
