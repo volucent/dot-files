@@ -14,7 +14,7 @@ const previous = process.env.OPENCODE_DB
 process.env.OPENCODE_DB = join(root, "test.db")
 const db = new Database(process.env.OPENCODE_DB)
 const { cleanupSession, reviewWithAstra } = await import("../plugins/workbench/session-actions")
-const { historyReader, usageReader } = await import("../plugins/workbench/db")
+const { historyReader, usageReader, initialInbox, pendingReviews } = await import("../plugins/workbench/db")
 afterAll(() => {
   db.close()
   if (previous === undefined) delete process.env.OPENCODE_DB
@@ -25,6 +25,47 @@ afterAll(() => {
 function git(...args: string[]) {
   execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: root, stdio: "pipe" })
 }
+
+test("review persists through viewing, clears on a prompt, and follows each new response", () => {
+  const fixture = new Database(":memory:")
+  fixture.exec(`
+    create table session_v2(id text primary key, parent_id, time_created default 1, time_archived,
+      time_busy, time_idle, time_viewed, idle_outcome default 'succeeded');
+    create table session_message(session_id, type, time_created);
+    create table session_inbox(session_id, time_created);
+    create table automation(id, session_id, time_created, status, next_due_at, expires_at, trigger, action);
+    insert into session_v2(id, parent_id, time_idle, time_viewed) values
+      ('read', null, 10, 11), ('waiting', null, 10, 9), ('child', 'waiting', 10, 9),
+      ('ses_hive_1', null, 10, 9), ('archived', null, 10, 9);
+    update session_v2 set time_archived=20 where id='archived';
+  `)
+  const inbox = initialInbox(fixture)
+  const queue = () => pendingReviews(JSON.stringify(inbox), fixture).filter((r) => r.ready).map((r) => r.id)
+  expect(queue()).toEqual(["waiting"])
+  fixture.exec("update session_v2 set time_viewed=30")
+  expect(queue()).toEqual(["waiting"])
+  inbox.marks.waiting.pending = false
+  expect(queue()).toEqual([])
+  inbox.marks.read = { updated: 10, pending: true }
+  expect(queue()).toEqual(["read"])
+  fixture.exec("insert into session_message values ('read','user',31)")
+  expect(queue()).toEqual([])
+
+  const turn = inbox.since + 100
+  fixture.run("update session_v2 set time_idle=?, time_viewed=? where id='waiting'", [turn, turn + 1])
+  expect(queue()).toEqual(["waiting"])
+  inbox.marks.waiting = { updated: turn, pending: false }
+  expect(queue()).toEqual([])
+  fixture.run("update session_v2 set time_idle=? where id='waiting'", [turn + 2])
+  expect(queue()).toEqual(["waiting"])
+  fixture.run("update session_v2 set time_busy=? where id='child'", [turn + 3])
+  expect(queue()).toEqual([])
+  fixture.run("update session_v2 set time_idle=? where id='child'", [turn + 4])
+  expect(queue()).toEqual(["waiting"])
+  fixture.run("insert into session_inbox values ('waiting',?)", [turn + 5])
+  expect(queue()).toEqual([])
+  fixture.close()
+})
 
 test("idle history refreshes on external writes, prompt changes and timer expiry", () => {
   let reads = 0

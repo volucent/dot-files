@@ -3,6 +3,8 @@
 // opencode's plugin API and its own database (no third-party code).
 //
 // - Left: recent sessions across projects, or an alphabetical project directory.
+//   To review survives navigation. Reply, click ✓, or use Ctrl+X V to clear
+//   a response. The shortcut also puts the current thread back in the queue.
 //   opencode has no left-side slot, so this panel is drawn over the built-in
 //   vertical tab column (cli.json: tabs.mode "on", tabs.layout "vertical"),
 //   which reserves the space. It measures that column, so width changes are
@@ -27,7 +29,7 @@
 // - Status file for the Hammerspoon menu bar (see hammerspoon/opencode.lua).
 import { Plugin } from "@opencode/plugin/tui"
 import { useKeyboard } from "@opentui/solid"
-import { createMemo, createSelector, createSignal, For, Show, onCleanup, untrack } from "solid-js"
+import { createEffect, createMemo, createSelector, createSignal, For, Show, on, onCleanup, untrack } from "solid-js"
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
@@ -38,7 +40,11 @@ import { loadTitled, markTitled, reviewTitle } from "./titles"
 import { loadSettings, saveSettings, type Settings } from "./settings"
 import { cleanupSession, reviewWithAstra } from "./session-actions"
 import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, installFinderLinks, openLocal, type Remote, type Review } from "./links"
-import { historyReader, sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageReader, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil, type SessionRow, type Subagent, type Usage } from "./db"
+import {
+  historyReader, sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts,
+  usageOfTree, usageReader, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil,
+  initialInbox, pendingReviews, reviewTarget, type ReviewInbox, type SessionRow, type Subagent, type Usage,
+} from "./db"
 
 const REFRESH_MS = 3000
 const PROJECT_REFRESH_MS = 30_000
@@ -364,8 +370,8 @@ export default Plugin.define({
     const [hovered, setHovered] = createSignal("")
     const isHovered = createSelector(hovered)
     // Opening on mouse-down makes the same click's release dismiss the dialog.
-    // Require a press and release on the same ×, even if the list refreshed.
-    const rowDelete = (after: () => void) => {
+    // Require a press and release on the same row action, even across a refresh.
+    const rowAction = (run: (id: string) => void) => {
       let pressed: string | undefined
       return {
         press(id: string) { pressed = id },
@@ -373,9 +379,9 @@ export default Plugin.define({
         release(id: string | undefined, e: any) {
           const match = pressed && pressed === id
           pressed = undefined
-          if (!match || e.button !== 0) return
+          if (!id || !match || e.button !== 0) return
           e.stopPropagation()
-          void sessionAction(id, "delete", after)
+          run(id)
         },
       }
     }
@@ -438,6 +444,64 @@ export default Plugin.define({
     }
     const worktreeForNext = (project = currentProject()) => nextWorktree() ?? (project ? projectUsesWorktree(project) : true)
     const toast = (message: string, variant?: string) => ctx.ui.toast?.show?.({ message, ...(variant ? { variant } : {}) })
+    // Workbench owns review decisions. Opening a tab changes OpenCode's
+    // time_viewed, but must never acknowledge a response here.
+    const [inbox, saveInbox] = ctx.storage.store("review-inbox", {
+      initial: { since: 0, marks: {} } as ReviewInbox,
+    })
+    const saveError = (e: any) => toast(`Could not save review status: ${e?.message ?? e}`, "error")
+    const snapshot = createMemo(() => inbox.since ? JSON.stringify(inbox) : undefined)
+    const readReviews = historyReader(pendingReviews)
+    const reviews = poll(() => {
+      const saved = snapshot()
+      if (saved) return readReviews(saved)
+      const imported = initialInbox()
+      void saveInbox((draft: ReviewInbox) => {
+        if (!draft.since) Object.assign(draft, imported)
+      }).catch(saveError)
+      return readReviews(JSON.stringify(imported))
+    })
+    createEffect(on(snapshot, reviews.refresh, { defer: true }))
+    const stopReviewEvents = ["session.execution.started", "session.execution.succeeded", "session.execution.failed"]
+      .map((event) => ctx.data.on(event, ({ data }: any) => {
+        if (!ctx.data.session.get(data.sessionID)?.parentID) reviews.refresh()
+      }))
+    const reviewRows = createMemo(() => reviews().value)
+    const toReview = createMemo(() => new Map(
+      (reviewRows() ?? []).filter((r) => r.ready).map((r) => [r.id, r.updated] as const),
+    ))
+    const reviewIDs = createMemo(() => JSON.stringify([...toReview().keys()]))
+    const rootSession = () => {
+      const id = currentSession()
+      if (!id) return
+      try {
+        return ctx.data.session.root(id) ?? id
+      } catch {
+        return id
+      }
+    }
+    const setReview = async (id: string, requested: boolean, expected?: number) => {
+      try {
+        const target = reviewTarget(id)
+        if (!target || (expected !== undefined && target.updated !== expected)) {
+          reviews.refresh()
+          toast("The thread changed. Check its latest response.", "warning")
+          return
+        }
+        await saveInbox((draft: ReviewInbox) => {
+          draft.marks[id] = { updated: target.updated, pending: requested }
+        })
+        toast(requested ? "Marked for review" : "Reviewed")
+      } catch (e) {
+        saveError(e)
+      }
+    }
+    const toggleReview = () => {
+      const id = rootSession()
+      if (!id) return
+      const expected = toReview().get(id)
+      void setReview(id, expected === undefined, expected)
+    }
     const finderError = (err: unknown) => toast(`Cannot open link: ${err instanceof Error ? err.message : err}`, "error")
     const openFolder = (path?: string) => {
       if (path && process.platform === "darwin") void openLocal(path).catch(finderError)
@@ -483,6 +547,15 @@ export default Plugin.define({
           palette: true,
           bind: "<leader>n",
           run: () => void newSession(),
+        },
+        {
+          id: "workbench.session.toggle-review",
+          title: toReview().has(rootSession() ?? "") ? "Mark reviewed" : "Mark for review",
+          group: "Session",
+          palette: true,
+          enabled: () => !!currentSession(),
+          bind: "<leader>v",
+          run: toggleReview,
         },
       ],
     }))
@@ -538,15 +611,6 @@ export default Plugin.define({
     // ---- Session tree (left panel, also drawn on the project page) ----------
     const SessionTree = (props: { width: () => number; height: () => number }) => {
       const width = props.width
-      const currentRoot = () => {
-        const id = currentSession()
-        if (!id) return ""
-        try {
-          return ctx.data.session.root(id) ?? id
-        } catch {
-          return id
-        }
-      }
       const [projects, setProjects] = createSignal(!!pageDir())
       const readRecent = historyReader(sessionTree)
       let recent: { sessions: SessionRow[]; rows: Row[] } | undefined
@@ -569,12 +633,13 @@ export default Plugin.define({
           refreshDirectoryAt = Date.now() + PROJECT_REFRESH_MS
           return directoryRows
         }
-        const sessions = readRecent(ROOT_LIMIT, currentRoot(), waiting())
+        const sessions = readRecent(ROOT_LIMIT, rootSession() ?? "", waiting(), reviewIDs())
         if (recent?.sessions === sessions) return recent.rows
         for (const s of sessions) if (s.title) titles.set(s.id, s.title)
         recent = { sessions, rows: retain(buildRows(sessions, waiting())) }
         return recent.rows
       })
+      createEffect(on(reviewIDs, tree.refresh, { defer: true }))
       let scroller: any
       const showProjects = (next: boolean) => {
         if (projects() === next) return
@@ -599,8 +664,8 @@ export default Plugin.define({
               {!projects() && width() >= 18 ? "Projects ›" : "Projects"}
             </text>
           </box>
-          <Show when={tree().error}>
-            <text fg={c.attention()}>{cut("db: " + tree().error, width() - 2)}</text>
+          <Show when={tree().error || reviews().error}>
+            <text fg={c.attention()}>{cut("db: " + (tree().error || reviews().error), width() - 2)}</text>
           </Show>
           <scrollbox ref={(el: any) => (scroller = el)} flexGrow={1}>
           <For each={tree().value ?? []}>
@@ -654,14 +719,17 @@ export default Plugin.define({
               const bar = () => current() ? "▌" : " "
               // opentui delivers the click to the row, not to the button
               // inside it, so the row checks whether it landed on the button.
-              let deleteEl: any
+              let actionEl: any
               let projectEl: any
               const project = basename(row.project) || row.project
-              // Reserve the same space for delete on every row so hover never shifts a title.
+              // Reserve space for the row action so hover never shifts a title.
               const title = createMemo(() => threadTitle(row.title, width() - 7 - indent.length))
               const elapsed = createMemo(() => age(row.updated, now()))
-              const del = rowDelete(tree.refresh)
-              const onDelete = (e: any) => overRow() && e.y === deleteEl.y && e.x === deleteEl.x
+              const action = rowAction((id) => {
+                if (row.unread) void setReview(id, false, row.updated)
+                else void sessionAction(id, "delete", tree.refresh)
+              })
+              const onAction = (e: any) => overRow() && e.y === actionEl.y && e.x === actionEl.x
               const onProject = (e: any) => e.y === projectEl.y && e.x >= projectEl.x && e.x < projectEl.x + projectEl.width
               return (
                 <box
@@ -676,17 +744,17 @@ export default Plugin.define({
                   }}
                   onMouseMove={(e: any) => setOverProject(onProject(e))}
                   onMouseOut={() => {
-                    del.cancel()
+                    action.cancel()
                     setOverProject(false)
                     if (hovered() === "tree:" + row.id) setHovered("")
                   }}
                   onMouseDown={(e: any) => {
                     if (!row.id || e.button !== 0) return
-                    if (onDelete(e)) return del.press(row.id)
+                    if (onAction(e)) return action.press(row.id)
                     if (onProject(e)) return openProject(row.project)
                     ctx.ui.router.navigate({ type: "session", sessionID: row.id })
                   }}
-                  onMouseUp={(e: any) => del.release(onDelete(e) ? row.id : undefined, e)}
+                  onMouseUp={(e: any) => action.release(onAction(e) ? row.id : undefined, e)}
                 >
                   <box flexDirection="row" height={1} overflow="hidden">
                     <text width={1} flexShrink={0} fg={c.accent()}>{bar()}</text>
@@ -694,7 +762,9 @@ export default Plugin.define({
                     <text flexGrow={1} fg={fg()} attributes={current() ? 1 : 0} wrapMode="none" truncate>
                       {title()}
                     </text>
-                    <text ref={(el: any) => (deleteEl = el)} width={1} flexShrink={0} selectable={false} fg={c.attention()}>{overRow() ? "×" : " "}</text>
+                    <text ref={(el: any) => (actionEl = el)} width={1} flexShrink={0} selectable={false} fg={row.unread ? c.accent() : c.attention()}>
+                      {overRow() ? (row.unread ? "✓" : "×") : " "}
+                    </text>
                   </box>
                   <box flexDirection="row" height={1} overflow="hidden">
                     <text flexShrink={0} fg={c.accent()}>{bar() + indent + "    "}</text>
@@ -739,7 +809,12 @@ export default Plugin.define({
             <text fg={c.accent()} attributes={1} flexShrink={0}>{repo()}</text>
             <text fg={c.faint()}>{"  ·  "}</text>
           </Show>
-          <text fg={c.text()} wrapMode="none" truncate>{title()}</text>
+          <text flexGrow={1} fg={c.text()} wrapMode="none" truncate>{title()}</text>
+          <Show when={props.width >= 48 && !parent()}>
+            <text flexShrink={0} fg={toReview().has(props.id) ? c.accent() : c.muted()} onMouseUp={(e: any) => e.button === 0 && toggleReview()}>
+              {toReview().has(props.id) ? "  ✓ Reviewed" : "  Mark for review"}
+            </text>
+          </Show>
         </box>
       )
     }
@@ -832,10 +907,11 @@ export default Plugin.define({
         const retain = stableRows<ReturnType<typeof projectSessions>[number]>((s) => s.id)
         const readProject = historyReader(projectSessions)
         const list = poll(() => ({
-          rows: retain(readProject(directory())),
+          rows: retain(readProject(directory(), reviewIDs())),
           minute: Math.floor(Date.now() / 60_000),
           day: startOfDay(),
         }))
+        createEffect(on(reviewIDs, list.refresh, { defer: true }))
         const sessions = createMemo(() => list().value?.rows ?? [])
         const minute = createMemo(() => list().value?.minute ?? 0)
         const day = createMemo(() => list().value?.day ?? startOfDay())
@@ -934,7 +1010,7 @@ export default Plugin.define({
                     const fg = () => (needsInput() ? c.attention() : s()?.busy ? c.busy() : s()?.unread ? c.accent() : selected() ? c.text() : c.muted())
                     const tag = createMemo(() => modelTag(s()?.modelID, s()?.providerID))
                     let rowEl: any
-                    const del = rowDelete(list.refresh)
+                    const del = rowAction((id) => void sessionAction(id, "delete", list.refresh))
                     const onDelete = (e: any) => button() && e.x >= rowEl.x && e.x < rowEl.x + button().length
                     return (
                       <box
@@ -1295,6 +1371,7 @@ export default Plugin.define({
     const stopListen = ctx.data.listen?.(() => writeStatus())
     return () => {
       stopFinderLinks?.()
+      stopReviewEvents.forEach((stop) => stop())
       clearInterval(statusTimer)
       clearInterval(waitingTimer)
       clearInterval(retitleTimer)

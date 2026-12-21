@@ -69,15 +69,7 @@ export function iterationUntil(id: string): number | undefined {
   return row.deadline ?? undefined
 }
 
-// OpenCode acknowledges a turn by advancing time_viewed. Routine Hive
-// handoffs are roots too, but have their own human checkpoints.
-const UNREAD = `s.parent_id is null and s.id not glob 'ses_hive_*'
-  and s.time_idle > coalesce(s.time_viewed, 0)
-  and s.time_idle >= coalesce(s.time_busy, 0)
-  and s.idle_outcome in ('succeeded', 'failed')`
-
-const FAMILY_STATUS = `(${UNREAD} and (s.idle_outcome = 'failed' or
-    (r.id is null and not coalesce(w.running, 0) and not coalesce(w.queued, 0)))) as unread,
+const FAMILY_STATUS = `s.id in (select id from reviews) as unread,
   r.id is not null as iterating, r.refresh_ms as refreshAt, coalesce(w.running, 0) as workers,
   (coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) or w.running > 0 or w.queued) as busy`
 
@@ -98,15 +90,65 @@ export type SessionRow = {
 // Viewing a thread can update metadata. Only creation and turns count as activity.
 const ACTIVITY = `max(s.time_created, coalesce(s.time_busy, 0), coalesce(s.time_idle, 0))`
 
-// Keep pending prompts and unseen results even outside the recent window.
-export function sessionTree(rootLimit: number, pinnedRoot = "", waiting = new Set<string>()): SessionRow[] {
+export type ReviewInbox = { since: number; marks: Record<string, { updated: number; pending: boolean }> }
+
+// Use time_viewed once, to import existing unread results without resurfacing
+// previously read history. After that a decision belongs to one turn only.
+export function initialInbox(db = open()): ReviewInbox {
+  const since = Date.now()
+  const rows = db.query(
+    `select s.id, ${ACTIVITY} as updated from session_v2 s
+     where s.parent_id is null and s.time_archived is null and s.id not glob 'ses_hive_*'
+       and s.time_idle > coalesce(s.time_viewed, 0) and s.time_idle >= coalesce(s.time_busy, 0)
+       and s.idle_outcome in ('succeeded', 'failed')`,
+  ).all() as { id: string; updated: number }[]
+  return { since, marks: Object.fromEntries(rows.map(({ id, updated }) => [id, { updated, pending: true }])) }
+}
+
+export function reviewTarget(id: string) {
+  return open().query(
+    `select ${ACTIVITY} as updated from session_v2 s where id = ?1 and parent_id is null and time_archived is null`,
+  ).get(id) as { updated: number } | null
+}
+
+// Collect only outstanding roots, including those outside the recent window.
+// A submitted prompt can arrive before the execution's busy timestamp.
+export function pendingReviews(snapshot: string, db = open()) {
+  return db.query(
+    `with marks as materialized (
+       select key as id, json_extract(value, '$.updated') as updated, json_extract(value, '$.pending') as pending
+       from json_each(?1, '$.marks')
+     ), candidates as (
+       select id, time_idle as updated from session_v2 where parent_id is null and time_archived is null
+         and id not glob 'ses_hive_*' and time_idle >= json_extract(?1, '$.since')
+         and time_idle >= coalesce(time_busy, 0) and idle_outcome in ('succeeded', 'failed')
+       union select id, updated from marks where pending
+       except select id, updated from marks where not pending
+     ), worker_roots as materialized (
+       select s.id from candidates c join session_v2 s on s.id = c.id
+       where s.time_archived is null and s.parent_id is null and c.updated = ${ACTIVITY}
+         and not exists (select 1 from session_message msg where msg.session_id = s.id
+                         and msg.type = 'user' and msg.time_created > c.updated)
+         and not exists (select 1 from session_inbox i where i.session_id = s.id and i.time_created > c.updated)
+     )
+     select s.id, ${ACTIVITY} as updated, r.refresh_ms as refreshAt,
+            (s.idle_outcome = 'failed' or (r.id is null and not coalesce(w.running, 0) and not coalesce(w.queued, 0))) as ready
+     from worker_roots roots join session_v2 s on s.id = roots.id
+     left join (${ITERATIONS}) r on r.id = s.id
+     left join (${WORKERS}) w on w.id = s.id
+     order by s.id`,
+  ).all(snapshot) as { id: string; updated: number; refreshAt: number | null; ready: number }[]
+}
+
+export function sessionTree(rootLimit: number, pinnedRoot: string, waiting: Set<string>, reviews: string): SessionRow[] {
   const rows = open()
     .query(
       `with recursive prompts(id, parent_id) as (
          select id, parent_id from session_v2 where id in (select value from json_each(?3))
          union
          select s.id, s.parent_id from session_v2 s join prompts p on s.id = p.parent_id
-       ), runs as (${ITERATIONS}), workers as (${ACTIVE_WORKERS}), visible as (
+       ), reviews(id) as (select value from json_each(?4)),
+       runs as (${ITERATIONS}), workers as (${ACTIVE_WORKERS}), visible as (
          select id from (
            select id from session_v2 s
            where parent_id is null and time_archived is null
@@ -116,7 +158,7 @@ export function sessionTree(rootLimit: number, pinnedRoot = "", waiting = new Se
          union select id from prompts
          union select id from runs
          union select id from workers where running > 0 or queued
-         union select s.id from session_v2 s where s.time_archived is null and ${UNREAD}
+         union select id from reviews
        )
        select s.id, s.parent_id as parentID, s.directory, ${PROJECT_DIR} as project, s.title,
                ${FAMILY_STATUS}, ${ACTIVITY} as updated
@@ -126,7 +168,7 @@ export function sessionTree(rootLimit: number, pinnedRoot = "", waiting = new Se
           and s.id in (select id from visible)
         order by updated desc, s.id`,
     )
-    .all(rootLimit, pinnedRoot, JSON.stringify([...waiting])) as any[]
+    .all(rootLimit, pinnedRoot, JSON.stringify([...waiting]), reviews) as any[]
   return rows.map((r) => ({ ...r, busy: Boolean(r.busy), unread: Boolean(r.unread), iterating: Boolean(r.iterating) }))
 }
 
@@ -236,10 +278,10 @@ export function sessionProjects(): string[] {
 }
 
 // Every top-level session in one project (its worktrees included), newest first.
-export function projectSessions(directory: string): ProjectSession[] {
+export function projectSessions(directory: string, reviews: string): ProjectSession[] {
   const rows = open()
     .query(
-       `with worker_roots as materialized (
+       `with reviews(id) as (select value from json_each(?2)), worker_roots as materialized (
           select s.id from session_v2 s left join project p on p.id = s.project_id
           where ${PROJECT_DIR} = ?1 and s.parent_id is null and s.time_archived is null
         )
@@ -253,7 +295,7 @@ export function projectSessions(directory: string): ProjectSession[] {
        left join (${WORKERS}) w on w.id = s.id
        order by updated desc, s.id`,
     )
-    .all(directory) as any[]
+    .all(directory, reviews) as any[]
   return rows.map((r) => ({ ...r, busy: Boolean(r.busy), unread: Boolean(r.unread), iterating: Boolean(r.iterating) }))
 }
 
