@@ -170,8 +170,8 @@ function elapsed(ms: number): string {
   return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`
 }
 
-function ago(ms: number): string {
-  const m = Math.max(0, Math.round((Date.now() - ms) / 60000))
+function ago(ms: number, now: number): string {
+  const m = Math.max(0, Math.round((now - ms) / 60000))
   if (m < 1) return "now"
   if (m < 60) return `${m}m ago`
   if (m < 48 * 60) return `${Math.round(m / 60)}h ago`
@@ -179,8 +179,7 @@ function ago(ms: number): string {
   return `${Math.round(m / 43200)}mo ago`
 }
 
-function bucket(ms: number): string {
-  const day = startOfDay()
+function bucket(ms: number, day: number): string {
   if (ms >= day) return "Today"
   if (ms >= day - 86400_000) return "Yesterday"
   if (ms >= day - 6 * 86400_000) return "This week"
@@ -802,26 +801,37 @@ export default Plugin.define({
         const midW = () => Math.max(20, screenW() - leftW() - 4)
         const retain = stableRows<ReturnType<typeof projectSessions>[number]>((s) => s.id)
         const readProject = historyReader(projectSessions)
-        const list = poll(() => retain(readProject(directory())))
-        const sessions = () => list().value ?? []
+        const list = poll(() => ({
+          rows: retain(readProject(directory())),
+          minute: Math.floor(Date.now() / 60_000),
+          day: startOfDay(),
+        }))
+        const sessions = createMemo(() => list().value?.rows ?? [])
+        const minute = createMemo(() => list().value?.minute ?? 0)
+        const day = createMemo(() => list().value?.day ?? startOfDay())
         type Entry = { kind: "bucket"; label: string } | { kind: "session"; index: number }
         const keepEntries = stableRows<Entry>((e) => e.kind === "bucket" ? e.label : String(e.index))
-        const entries = createMemo((): Entry[] => {
+        const layout = createMemo(() => {
           const out: Entry[] = []
+          const lines: number[] = []
+          const indices = new Map<string, number>()
           let last = ""
           sessions().forEach((s, index) => {
-            const b = bucket(s.updated)
+            const b = bucket(s.updated, day())
             if (b !== last) out.push({ kind: "bucket", label: b }), (last = b)
+            lines.push(out.length)
+            indices.set(s.id, index)
             out.push({ kind: "session", index })
           })
-          return keepEntries(out)
+          return { entries: keepEntries(out), lines, indices }
         })
-        const [sel, setSel] = createSignal(0)
+        const [selectedID, selectID] = createSignal(sessions()[0]?.id)
+        const sel = createMemo(() => layout().indices.get(selectedID()) ?? 0)
         const isSelected = createSelector(sel)
         let scroller: any
         const keepInView = (index: number) => {
-          const line = entries().findIndex((e) => e.kind === "session" && e.index === index)
-          if (!scroller || line < 0) return
+          const line = layout().lines[index]
+          if (!scroller || line === undefined) return
           try {
             const top = scroller.scrollTop ?? 0
             const view = scroller.viewport?.height ?? 10
@@ -833,7 +843,7 @@ export default Plugin.define({
           const n = sessions().length
           if (!n) return
           const next = Math.max(0, Math.min(n - 1, to))
-          setSel(next)
+          selectID(sessions()[next].id)
           keepInView(next)
         }
         const open = (index: number) => {
@@ -856,7 +866,7 @@ export default Plugin.define({
           else if (name === "return" || name === "enter") open(sel())
         })
         const info = (s: { children: number; workers: number; updated: number }) =>
-          (s.workers ? `● ${s.workers}` : s.children ? `${s.children} sub` : "").padStart(7) + "  " + ago(s.updated).padStart(8)
+          (s.workers ? `● ${s.workers}` : s.children ? `${s.children} sub` : "").padStart(7) + "  " + ago(s.updated, minute() * 60_000).padStart(8)
         return (
           <box flexDirection="row" width={screenW()} height={screenH()}>
             <box width={leftW()} height={screenH()} backgroundColor={c.bg()} paddingLeft={1} flexDirection="column">
@@ -881,16 +891,16 @@ export default Plugin.define({
               </Show>
               <text> </text>
               <scrollbox ref={(el: any) => (scroller = el)} flexGrow={1} focused>
-                <For each={entries()}>
+                <For each={layout().entries}>
                   {(entry) => {
                     if (entry.kind === "bucket") return <text fg={c.accent()}>{entry.label}</text>
-                    const s = () => sessions()[entry.index]
+                    const s = createMemo(() => sessions()[entry.index])
                     const selected = () => isSelected(entry.index)
                     const button = () => (isHovered("page:" + s()?.id) ? "× " : "")
                     const needsInput = () => waiting().has(s()?.id)
                     const mark = () => (needsInput() ? "! " : s()?.unread ? "◆ " : s()?.iterating ? "◷ " : s()?.busy ? "● " : s() && s()!.directory !== directory() ? "⎇ " : "  ")
                     const fg = () => (needsInput() ? c.attention() : s()?.busy ? c.busy() : s()?.unread ? c.accent() : selected() ? c.text() : c.muted())
-                    const tag = () => modelTag(s()?.modelID, s()?.providerID)
+                    const tag = createMemo(() => modelTag(s()?.modelID, s()?.providerID))
                     let rowEl: any
                     const del = rowDelete(list.refresh)
                     const onDelete = (e: any) => button() && e.x >= rowEl.x && e.x < rowEl.x + button().length
@@ -900,7 +910,7 @@ export default Plugin.define({
                         height={1}
                         flexDirection="row"
                         backgroundColor={selected() ? c.selected() : undefined}
-                        onMouseOver={() => { setHovered("page:" + s()?.id); setSel(entry.index) }}
+                        onMouseOver={() => { setHovered("page:" + s()?.id); selectID(s()?.id) }}
                         onMouseOut={() => {
                           del.cancel()
                           if (hovered() === "page:" + s()?.id) setHovered("")
@@ -1049,23 +1059,14 @@ export default Plugin.define({
         }
         const line = (label: string, u: Usage | undefined, extra = "") =>
           u ? `${label.padEnd(8)}${fmt(u.input + u.output).padStart(5)}${u.cost > 0 ? `  $${u.cost.toFixed(2)}` : ""}${extra}` : label
-        // Reuse unchanged rows so a refresh doesn't rebuild them (and drop hover).
-        const seen = new Map<string, Subagent>()
-        const subs = poll(
-          () =>
-            subagents(root()).map((x) => {
-              const old = seen.get(x.id)
-              if (old && JSON.stringify(old) === JSON.stringify(x)) return old
-              seen.set(x.id, x)
-              return x
-            }),
-          2000,
-        )
+        const retainSubs = stableRows<Subagent>((s) => s.id)
+        const subs = poll(() => retainSubs(subagents(root())), 2000)
+        const workers = createMemo(() => subs().value ?? [])
         const [now, setNow] = createSignal(Date.now())
         const clock = setInterval(() => (subs().value ?? []).some((x) => x.busy || waiting().has(x.id)) && setNow(Date.now()), 1000)
         onCleanup(() => clearInterval(clock))
         const shownSubs = createMemo(() => {
-          const all = subs().value ?? []
+          const all = workers()
           const groups = Map.groupBy(all, workerMark)
           const order = ["!", "●", "✗", "✓", "■", "·"]
           const sorted = order.flatMap((mark) => {
