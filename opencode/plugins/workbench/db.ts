@@ -42,12 +42,16 @@ const PROJECT_DIR = `case when p.vcs = 'git' and p.worktree <> '/' then p.worktr
 
 const ITERATIONS = readFileSync(new URL("./iterations.sql", import.meta.url), "utf8")
 const WORKERS = readFileSync(new URL("./workers.sql", import.meta.url), "utf8")
+const ACTIVE_WORKERS = readFileSync(new URL("./active-workers.sql", import.meta.url), "utf8")
 
 // Use the same state for the review queue and completion sounds, even when
 // the TUI hasn't loaded all children (or their children) into its live store.
 export function quietCompletion(id: string): boolean {
   return !!open().query(
-    `select 1 from session_v2 s left join (${WORKERS}) w on w.id = s.id
+    `with worker_roots as (
+       select id from session_v2 where id = ?1 and parent_id is null and time_archived is null
+     )
+     select 1 from session_v2 s left join (${WORKERS}) w on w.id = s.id
      where s.id = ?1 and (s.parent_id is not null or w.running > 0 or w.queued
        or s.id in (select id from (${ITERATIONS})))`,
   ).get(id)
@@ -104,7 +108,7 @@ export function sessionTree(rootLimit: number, pinnedRoot = "", waiting = new Se
          select id, parent_id from session_v2 where id in (select value from json_each(?3))
          union
          select s.id, s.parent_id from session_v2 s join prompts p on s.id = p.parent_id
-       ), runs as (${ITERATIONS}), workers as (${WORKERS}), visible as (
+       ), runs as (${ITERATIONS}), workers as (${ACTIVE_WORKERS}), visible as (
          select id from (
            select id from session_v2 s
            where parent_id is null and time_archived is null
@@ -238,14 +242,18 @@ export function sessionProjects(): string[] {
 export function projectSessions(directory: string): ProjectSession[] {
   const rows = open()
     .query(
-       `select s.id, s.directory, s.title, s.time_created as created, ${ACTIVITY} as updated,
+       `with worker_roots as materialized (
+          select s.id from session_v2 s left join project p on p.id = s.project_id
+          where ${PROJECT_DIR} = ?1 and s.parent_id is null and s.time_archived is null
+        )
+        select s.id, s.directory, s.title, s.time_created as created, ${ACTIVITY} as updated,
               ${FAMILY_STATUS},
               json_extract(s.model, '$.id') as modelID, json_extract(s.model, '$.providerID') as providerID,
               coalesce(w.total, 0) as children,
               coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) as tokens
-       from session_v2 s left join project p on p.id = s.project_id left join (${ITERATIONS}) r on r.id = s.id
+       from worker_roots roots join session_v2 s on s.id = roots.id
+       left join (${ITERATIONS}) r on r.id = s.id
        left join (${WORKERS}) w on w.id = s.id
-       where ${PROJECT_DIR} = ?1 and s.parent_id is null and s.time_archived is null
        order by updated desc, s.id`,
     )
     .all(directory) as any[]
