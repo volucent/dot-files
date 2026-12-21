@@ -11,7 +11,8 @@ with timers as (
   )
 )
 select t.session_id as id,
-       max(case when t.kind = 'at' then t.next_due_at else t.expires_at end) as until_ms
+       max(case when t.kind = 'at' then t.next_due_at else t.expires_at end) as until_ms,
+       min(t.expires_at) as refresh_ms
 from timers t
 where t.status = 'active' and (t.expires_at is null or t.expires_at > unixepoch() * 1000)
   and (t.kind <> 'at' or (t.next_due_at is not null and exists (

@@ -17,16 +17,17 @@ function open(): Database {
 }
 
 // On this read-only connection data_version changes when another connection
-// commits. Timed runs can expire without a write, so keep polling those.
-export function historyReader<Args extends unknown[], Row extends { iterating: boolean }>(
+// commits. A timer can expire without a write; refresh at the first expiry.
+export function historyReader<Args extends unknown[], Row extends { refreshAt: number | null }>(
   read: (...args: Args) => Row[],
 ) {
-  let last: { version: number; args: Args; rows: Row[] } | undefined
+  let last: { version: number; args: Args; rows: Row[]; expires: number } | undefined
   return (...args: Args) => {
     const { data_version: version } = open().query("pragma data_version").get() as { data_version: number }
-    if (last && version === last.version && Bun.deepEquals(args, last.args)) return last.rows
+    if (last && version === last.version && Date.now() < last.expires && Bun.deepEquals(args, last.args)) return last.rows
     const rows = read(...args)
-    last = rows.some((row) => row.iterating) ? undefined : { version, args, rows }
+    const expires = rows.reduce((next, row) => Math.min(next, row.refreshAt ?? Infinity), Infinity)
+    last = { version, args, rows, expires }
     return rows
   }
 }
@@ -69,7 +70,7 @@ const UNREAD = `s.parent_id is null and s.id not glob 'ses_hive_*'
 
 const FAMILY_STATUS = `(${UNREAD} and (s.idle_outcome = 'failed' or
     (r.id is null and not coalesce(w.running, 0) and not coalesce(w.queued, 0)))) as unread,
-  r.id is not null as iterating, coalesce(w.running, 0) as workers,
+  r.id is not null as iterating, r.refresh_ms as refreshAt, coalesce(w.running, 0) as workers,
   (coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0) or w.running > 0 or w.queued) as busy`
 
 export type SessionRow = {
@@ -82,6 +83,7 @@ export type SessionRow = {
   busy: boolean
   unread: boolean
   iterating: boolean
+  refreshAt: number | null
   workers: number
   modelID?: string
   providerID?: string
@@ -186,6 +188,7 @@ export type ProjectSession = {
   busy: boolean
   unread: boolean
   iterating: boolean
+  refreshAt: number | null
   workers: number
   modelID?: string
   providerID?: string

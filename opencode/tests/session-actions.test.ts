@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, setSystemTime, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
@@ -28,20 +28,27 @@ function git(...args: string[]) {
 
 test("idle history refreshes on external writes, prompt changes and timer expiry", () => {
   let reads = 0
-  let running = false
-  const read = historyReader((waiting: Set<string>) => [{ iterating: running, waiting, revision: ++reads }])
+  let deadline: number | null = null
+  const read = historyReader((waiting: Set<string>) => [{ refreshAt: deadline, waiting, revision: ++reads }])
   const idle = read(new Set())
   expect(read(new Set())).toBe(idle)
   const prompt = read(new Set(["child"]))
   expect(prompt).not.toBe(idle)
   expect(read(new Set(["child"]))).toBe(prompt)
-  running = true
+  deadline = Date.now() + 60_000
   db.exec("create table history_change(id)")
-  expect(read(new Set(["child"]))[0].iterating).toBe(true)
-  running = false
-  const expired = read(new Set(["child"]))
-  expect(expired[0].iterating).toBe(false)
-  expect(read(new Set(["child"]))).toBe(expired)
+  const running = read(new Set(["child"]))
+  expect(running[0].refreshAt).toBe(deadline)
+  expect(read(new Set(["child"]))).toBe(running)
+  try {
+    setSystemTime(new Date(deadline))
+    deadline = null
+    const expired = read(new Set(["child"]))
+    expect(expired[0].refreshAt).toBeNull()
+    expect(read(new Set(["child"]))).toBe(expired)
+  } finally {
+    setSystemTime()
+  }
 })
 
 test("cleanup requires a fresh confirmation, keeps shared files, and moves the conversation before removing its worktree", async () => {
