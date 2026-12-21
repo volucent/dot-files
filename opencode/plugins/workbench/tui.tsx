@@ -32,6 +32,7 @@ import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { modelTag, type ModelTag } from "./model"
+import { stableRows } from "./rows"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadTitled, markTitled, reviewTitle } from "./titles"
 import { loadSettings, saveSettings, type Settings } from "./settings"
@@ -539,15 +540,19 @@ export default Plugin.define({
         }
       }
       const [projects, setProjects] = createSignal(!!pageDir())
+      const retain = stableRows<Row>((row) => {
+        if (row.kind === "session") return row.id
+        return row.kind === "group" ? row.dir : row.label
+      })
       const tree = poll((): Row[] => {
         if (projects()) {
-          return sessionProjects()
+          return retain(sessionProjects()
             .map((dir) => ({ kind: "group" as const, dir, label: basename(dir) || dir }))
-            .sort((a, b) => a.label.localeCompare(b.label) || a.dir.localeCompare(b.dir))
+            .sort((a, b) => a.label.localeCompare(b.label) || a.dir.localeCompare(b.dir)))
         }
         const sessions = sessionTree(ROOT_LIMIT, currentRoot(), waiting())
         for (const s of sessions) if (s.title) titles.set(s.id, s.title)
-        return buildRows(sessions, waiting())
+        return retain(buildRows(sessions, waiting()))
       })
       let scroller: any
       const showProjects = (next: boolean) => {
@@ -781,10 +786,12 @@ export default Plugin.define({
         const screenH = () => ctx.renderer?.height ?? 40
         const leftW = () => (lastBox.x > 16 ? lastBox.x - 1 : 33)
         const midW = () => Math.max(20, screenW() - leftW() - 4)
-        const list = poll(() => projectSessions(directory()))
+        const retain = stableRows<ReturnType<typeof projectSessions>[number]>((s) => s.id)
+        const list = poll(() => retain(projectSessions(directory())))
         const sessions = () => list().value ?? []
         type Entry = { kind: "bucket"; label: string } | { kind: "session"; index: number }
-        const entries = (): Entry[] => {
+        const keepEntries = stableRows<Entry>((e) => e.kind === "bucket" ? e.label : String(e.index))
+        const entries = createMemo((): Entry[] => {
           const out: Entry[] = []
           let last = ""
           sessions().forEach((s, index) => {
@@ -792,8 +799,8 @@ export default Plugin.define({
             if (b !== last) out.push({ kind: "bucket", label: b }), (last = b)
             out.push({ kind: "session", index })
           })
-          return out
-        }
+          return keepEntries(out)
+        })
         const [sel, setSel] = createSignal(0)
         let scroller: any
         const keepInView = (index: number) => {
