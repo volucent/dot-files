@@ -41,6 +41,7 @@ import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchU
 import { sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts, usageOfTree, usageSince, modelsSince, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil, type SessionRow, type Subagent, type Usage } from "./db"
 
 const REFRESH_MS = 3000
+const PROJECT_REFRESH_MS = 30_000
 const ROOT_LIMIT = 40
 // Last measured position of the tab column, kept across slot re-creation.
 let lastBox = { x: 0, y: 0 }
@@ -541,15 +542,22 @@ export default Plugin.define({
         }
       }
       const [projects, setProjects] = createSignal(!!pageDir())
+      let directoryRows: Row[] = []
+      let refreshDirectoryAt = 0
       const retain = stableRows<Row>((row) => {
         if (row.kind === "session") return row.id
         return row.kind === "group" ? row.dir : row.label
       })
       const tree = poll((): Row[] => {
         if (projects()) {
-          return retain(sessionProjects()
+          // Refresh on entry, then less often than the live session statuses.
+          if (Date.now() < refreshDirectoryAt) return directoryRows
+          const dirs = sessionProjects()
             .map((dir) => ({ kind: "group" as const, dir, label: basename(dir) || dir }))
-            .sort((a, b) => a.label.localeCompare(b.label) || a.dir.localeCompare(b.dir)))
+            .sort((a, b) => a.label.localeCompare(b.label) || a.dir.localeCompare(b.dir))
+          directoryRows = retain(dirs)
+          refreshDirectoryAt = Date.now() + PROJECT_REFRESH_MS
+          return directoryRows
         }
         const sessions = sessionTree(ROOT_LIMIT, currentRoot(), waiting())
         for (const s of sessions) if (s.title) titles.set(s.id, s.title)
@@ -558,6 +566,7 @@ export default Plugin.define({
       let scroller: any
       const showProjects = (next: boolean) => {
         if (projects() === next) return
+        refreshDirectoryAt = 0
         setProjects(next)
         tree.refresh()
         if (scroller) scroller.scrollTop = 0
