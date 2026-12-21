@@ -273,6 +273,7 @@ export default Plugin.define({
       busy: color((t) => t.text?.feedback?.warning?.base, FALLBACK.busy),
       attention: color((t) => t.text?.feedback?.error?.base, FALLBACK.attention),
       bg: color((t) => t.background?.raised?.base, FALLBACK.bg),
+      hover: color((t) => t.background?.base?.base, "#1d2126"),
       selected: color((t) => t.background?.element?.base, FALLBACK.selected),
     }
     const currentSession = () => {
@@ -555,9 +556,9 @@ export default Plugin.define({
         if (row.kind === "session") return row.id
         return row.kind === "group" ? row.dir : row.label
       })
-      const [minute, setMinute] = createSignal(Math.floor(Date.now() / 60_000))
+      const [now, setNow] = createSignal(Date.now(), { equals: (a, b) => Math.abs(a - b) < 60_000 })
       const tree = poll((): Row[] => {
-        setMinute(Math.floor(Date.now() / 60_000))
+        setNow(Date.now())
         if (projects()) {
           // Refresh on entry, then less often than the live session statuses.
           if (Date.now() < refreshDirectoryAt) return directoryRows
@@ -643,53 +644,60 @@ export default Plugin.define({
                 return row.depth ? "└ " : "  "
               }
               const fg = () => (needsInput() ? c.attention() : row.busy ? c.busy() : row.unread ? c.accent() : current() ? c.text() : c.muted())
-              const button = () => isHovered("tree:" + row.id)
+              const overRow = () => isHovered("tree:" + row.id)
+              const [overProject, setOverProject] = createSignal(false)
               const bar = () => current() ? "▌" : " "
               // opentui delivers the click to the row, not to the button
               // inside it, so the row checks whether it landed on the button.
-              let rowEl: any
+              let deleteEl: any
               let projectEl: any
               const project = basename(row.project) || row.project
-              const title = createMemo(() => threadTitle(row.title, width() - 5 - indent.length))
-              const elapsed = createMemo(() => age(row.updated, minute() * 60_000))
+              // Reserve the same space for delete on every row so hover never shifts a title.
+              const title = createMemo(() => threadTitle(row.title, width() - 7 - indent.length))
+              const elapsed = createMemo(() => age(row.updated, now()))
               const del = rowDelete(tree.refresh)
-              const onDelete = (e: any) => button() && e.y === rowEl.y && e.x === rowEl.x
+              const onDelete = (e: any) => overRow() && e.y === deleteEl.y && e.x === deleteEl.x
+              const onProject = (e: any) => e.y === projectEl.y && e.x >= projectEl.x && e.x < projectEl.x + projectEl.width
               return (
                 <box
-                  ref={(el: any) => (rowEl = el)}
                   height={2}
+                  paddingRight={1}
                   flexShrink={0}
                   flexDirection="column"
-                  backgroundColor={current() ? c.selected() : undefined}
-                  onMouseOver={() => setHovered("tree:" + row.id)}
+                  backgroundColor={current() ? c.selected() : overRow() ? c.hover() : undefined}
+                  onMouseOver={(e: any) => {
+                    setHovered("tree:" + row.id)
+                    setOverProject(onProject(e))
+                  }}
+                  onMouseMove={(e: any) => setOverProject(onProject(e))}
                   onMouseOut={() => {
                     del.cancel()
+                    setOverProject(false)
                     if (hovered() === "tree:" + row.id) setHovered("")
                   }}
                   onMouseDown={(e: any) => {
                     if (!row.id || e.button !== 0) return
                     if (onDelete(e)) return del.press(row.id)
-                    if (projectEl && e.y === projectEl.y && e.x >= projectEl.x && e.x < projectEl.x + projectEl.width)
-                      return openProject(row.project)
+                    if (onProject(e)) return openProject(row.project)
                     ctx.ui.router.navigate({ type: "session", sessionID: row.id })
                   }}
                   onMouseUp={(e: any) => del.release(onDelete(e) ? row.id : undefined, e)}
                 >
                   <box flexDirection="row" height={1} overflow="hidden">
-                    {/* Keep the hit target mounted: replacing it on hover fires mouse-out. */}
-                    <text width={1} flexShrink={0} selectable={false} fg={button() ? c.attention() : c.accent()}>{button() ? "×" : bar()}</text>
+                    <text width={1} flexShrink={0} fg={c.accent()}>{bar()}</text>
                     <text flexShrink={0} fg={fg()}>{indent + mark()}</text>
-                    <text fg={c.text()} attributes={current() ? 1 : 0} wrapMode="none" truncate>
+                    <text flexGrow={1} fg={c.text()} attributes={current() ? 1 : 0} wrapMode="none" truncate>
                       {title()}
                     </text>
+                    <text ref={(el: any) => (deleteEl = el)} width={1} flexShrink={0} selectable={false} fg={c.attention()}>{overRow() ? "×" : " "}</text>
                   </box>
                   <box flexDirection="row" height={1} overflow="hidden">
-                    <text flexShrink={0} fg={c.accent()}>{bar() + indent + "  "}</text>
-                    <text ref={(el: any) => (projectEl = el)} wrapMode="none" truncate fg={button() ? c.accent() : c.muted()}>
+                    <text flexShrink={0} fg={c.accent()}>{bar() + indent + "    "}</text>
+                    <text ref={(el: any) => (projectEl = el)} wrapMode="none" truncate fg={overProject() ? c.accent() : c.muted()} attributes={overProject() ? 8 : 0}>
                       {project}
                     </text>
                     <box flexGrow={1} />
-                    <text flexShrink={0} fg={c.muted()}>{" " + elapsed()}</text>
+                    <text flexShrink={0} fg={c.faint()}>{" " + elapsed()}</text>
                   </box>
                 </box>
               )
@@ -812,7 +820,9 @@ export default Plugin.define({
         const directory = () => props.data?.directory ?? ""
         const screenW = () => ctx.renderer?.width ?? 120
         const screenH = () => ctx.renderer?.height ?? 40
-        const leftW = () => (lastBox.x > 16 ? lastBox.x - 1 : 33)
+        // The session pane disappears on this route; keep its last measured width.
+        const sidebarWidth = lastBox.x > 16 ? lastBox.x - 1 : 33
+        const leftW = () => sidebarWidth
         const midW = () => Math.max(20, screenW() - leftW() - 4)
         const retain = stableRows<ReturnType<typeof projectSessions>[number]>((s) => s.id)
         const readProject = historyReader(projectSessions)
