@@ -5,6 +5,8 @@
 // - Left: recent sessions across projects, or an alphabetical project directory.
 //   To review survives navigation. Reply, click ✓, or use Ctrl+X V to clear
 //   a response. The shortcut also puts the current thread back in the queue.
+//   Completed MR reports share this queue. Reopen reviewed reports from
+//   Ctrl+P → Chain Reviewer inbox while the daemon still lists them.
 //   opencode has no left-side slot, so this panel is drawn over the built-in
 //   vertical tab column (cli.json: tabs.mode "on", tabs.layout "vertical"),
 //   which reserves the space. It measures that column, so width changes are
@@ -35,6 +37,7 @@ import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { modelTag } from "./model"
 import { stableRows, threadTitle } from "./rows"
+import { readChainReviews, reportTitle, type ChainReview } from "./chain-reviews"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadTitled, markTitled, reviewTitle } from "./titles"
 import { loadSettings, saveSettings, type Settings } from "./settings"
@@ -54,6 +57,7 @@ let lastBox = { x: 0, y: 0 }
 const STATUS_DIR = join(homedir(), ".local/state/opencode-workbench")
 
 const PAGE = "project"
+const REPORT = "workbench-chain-review"
 
 // Model tag colour by provider (Slate palette).
 const PROVIDER_COLOR: Record<string, string> = { anthropic: "#c4a084", openai: "#8aaa96", meta: "#8a9cba", "meta-llama": "#8a9cba", google: "#84a8ae", vertex: "#84a8ae" }
@@ -222,11 +226,12 @@ function poll<T>(read: () => T, ms = REFRESH_MS): (() => { value?: T; error?: st
 type Row =
   | { kind: "section"; label: string }
   | { kind: "group"; label: string; dir: string }
+  | { kind: "report"; report: ChainReview }
   | { kind: "session"; id: string; project: string; title: string; depth: number; busy: boolean; unread: boolean; iterating: boolean; updated: number }
 
 // Subsessions are hidden unless they wait for your input (a permission or a
 // question), or lead to one that does. Roots always show.
-function buildRows(sessions: SessionRow[], waiting: Set<string>): Row[] {
+function buildRows(sessions: SessionRow[], waiting: Set<string>, reports: ChainReview[]): Row[] {
   const byParent = new Map<string, SessionRow[]>()
   for (const s of sessions) {
     if (s.parentID) {
@@ -250,11 +255,12 @@ function buildRows(sessions: SessionRow[], waiting: Set<string>): Row[] {
     rows.push({ kind: "section", label: `Needs input (${input.length})` })
     for (const s of input) add(s, 0)
   }
-  if (review.length) {
-    rows.push({ kind: "section", label: `To review (${review.length})` })
+  if (review.length || reports.length) {
+    rows.push({ kind: "section", label: `To review (${review.length + reports.length})` })
+    for (const report of reports) rows.push({ kind: "report", report })
     for (const s of review) add(s, 0)
   }
-  if (pinned.size && pinned.size < roots.length) rows.push({ kind: "section", label: "Recent" })
+  if ((pinned.size || reports.length) && pinned.size < roots.length) rows.push({ kind: "section", label: "Recent" })
   for (const s of roots) if (!pinned.has(s)) add(s, 0)
   return rows
 }
@@ -295,11 +301,12 @@ export default Plugin.define({
     // objects are live store values and don't survive being navigated to).
     const plainRoute = (r: any): any =>
       r?.type === "session" && typeof r.sessionID === "string" ? { type: "session", sessionID: r.sessionID } : { type: "home" }
-    const openProject = (directory: string) => {
+    const openPage = (name: string, data: Record<string, string>) => {
       const r = ctx.ui.router.current()
       const backTo = r?.type === "plugin" ? r.data?.backTo : r?.type === "session" ? r.sessionID : undefined
-      ctx.ui.router.navigate({ type: "plugin", name: PAGE, data: { directory, ...(backTo ? { backTo: String(backTo) } : {}) } })
+      ctx.ui.router.navigate({ type: "plugin", name, data: { ...data, ...(backTo ? { backTo: String(backTo) } : {}) } })
     }
+    const openProject = (directory: string) => openPage(PAGE, { directory })
     const tabs = (): any[] => {
       try {
         return ctx.ui.tabs.list() ?? []
@@ -496,7 +503,59 @@ export default Plugin.define({
         saveError(e)
       }
     }
+    // Acknowledgement is local to Workbench and scoped to the daemon's full
+    // review key (head, base and review request), not just the MR number.
+    const [chainState, saveChain] = ctx.storage.store("chain-reviewer", {
+      initial: { reviewed: {} as Record<string, string> },
+    })
+    const retainReports = stableRows<ChainReview>((report) => report.url)
+    const chain = poll(() => retainReports(readChainReviews()), 15_000)
+    const reports = createMemo(() => chain().value ?? [])
+    const reviewed = (report: ChainReview) => chainState.reviewed[report.url] === report.revision
+    const outstanding = createMemo(() => reports().filter((report) => !reviewed(report)))
+    const onReportPage = () => {
+      const r = ctx.ui.router.current()
+      return r?.type === "plugin" && r.name === REPORT
+    }
+    const currentReport = () => {
+      if (!onReportPage()) return
+      const data = ctx.ui.router.current().data
+      return reports().find((report) => report.url === data?.url && report.revision === data?.revision)
+    }
+    const openReport = ({ url, revision }: ChainReview) => openPage(REPORT, { url, revision })
+    const setReportReviewed = async (report: ChainReview, done: boolean) => {
+      try {
+        await saveChain((draft: { reviewed: Record<string, string> }) => {
+          if (done) draft.reviewed[report.url] = report.revision
+          else if (draft.reviewed[report.url] === report.revision) delete draft.reviewed[report.url]
+        })
+        toast(`MR !${report.number} ${done ? "reviewed" : "marked for review"}`)
+      } catch (e) {
+        saveError(e)
+      }
+    }
+    const chooseReport = async () => {
+      chain.refresh()
+      if (chain().error) return toast(`Chain Reviewer: ${chain().error}`, "error")
+      if (!reports().length) return toast("No completed Chain Reviewer reports.")
+      const url = await ctx.ui.dialog.select({
+        title: "Chain Reviewer inbox",
+        options: reports().map((r) => ({
+          title: `${r.project} · ${reportTitle(r)}`, value: r.url,
+          description: reviewed(r) ? "Reviewed" : "To review",
+        })),
+      })
+      const report = reports().find((r) => r.url === url)
+      if (report) openReport(report)
+    }
+    const reviewCommandTitle = () => {
+      const report = currentReport()
+      const queued = report ? !reviewed(report) : toReview().has(rootSession() ?? "")
+      return queued ? "Mark reviewed" : "Mark for review"
+    }
     const toggleReview = () => {
+      const report = currentReport()
+      if (report) return void setReportReviewed(report, !reviewed(report))
       const id = rootSession()
       if (!id) return
       const expected = toReview().get(id)
@@ -549,11 +608,18 @@ export default Plugin.define({
           run: () => void newSession(),
         },
         {
-          id: "workbench.session.toggle-review",
-          title: toReview().has(rootSession() ?? "") ? "Mark reviewed" : "Mark for review",
+          id: "workbench.chain-reviewer.inbox",
+          title: "Chain Reviewer inbox",
           group: "Session",
           palette: true,
-          enabled: () => !!currentSession(),
+          run: () => void chooseReport(),
+        },
+        {
+          id: "workbench.session.toggle-review",
+          title: reviewCommandTitle(),
+          group: "Session",
+          palette: true,
+          enabled: () => !!currentSession() || !!currentReport(),
           bind: "<leader>v",
           run: toggleReview,
         },
@@ -608,16 +674,55 @@ export default Plugin.define({
       )
     }
 
+    const ReportRow = (props: { report: ChainReview; width: () => number }) => {
+      const report = props.report
+      const over = () => isHovered(report.url)
+      const check = rowAction(() => void setReportReviewed(report, true))
+      let button: any
+      const onCheck = (e: any) => over() && e.y === button.y && e.x === button.x
+      return (
+        <box
+          height={2} flexShrink={0} paddingRight={1}
+          backgroundColor={over() ? c.hover() : undefined}
+          onMouseOver={() => setHovered(report.url)}
+          onMouseOut={() => {
+            check.cancel()
+            if (over()) setHovered("")
+          }}
+          onMouseDown={(e: any) => {
+            if (e.button !== 0) return
+            if (onCheck(e)) return check.press(report.revision)
+            openReport(report)
+          }}
+          onMouseUp={(e: any) => check.release(onCheck(e) ? report.revision : undefined, e)}
+        >
+          <box height={1} flexDirection="row">
+            <text flexGrow={1} fg={c.accent()} wrapMode="none" truncate>
+              {" ◆ " + reportTitle(report)}
+            </text>
+            <text ref={(el: any) => (button = el)} width={1} flexShrink={0} fg={c.accent()} selectable={false}>{over() ? "✓" : " "}</text>
+          </box>
+          <box height={1} flexDirection="row">
+            <text flexGrow={1} fg={c.muted()} wrapMode="none" truncate>{"     " + report.project}</text>
+            <Show when={props.width() >= 30}>
+              <text flexShrink={0} fg={c.faint()}>{" " + report.revision.slice(0, 8)}</text>
+            </Show>
+          </box>
+        </box>
+      )
+    }
+
     // ---- Session tree (left panel, also drawn on the project page) ----------
     const SessionTree = (props: { width: () => number; height: () => number }) => {
       const width = props.width
       const [projects, setProjects] = createSignal(!!pageDir())
       const readRecent = historyReader(sessionTree)
-      let recent: { sessions: SessionRow[]; rows: Row[] } | undefined
+      let recent: { sessions: SessionRow[]; reports: ChainReview[]; rows: Row[] } | undefined
       let directoryRows: Row[] = []
       let refreshDirectoryAt = 0
       const retain = stableRows<Row>((row) => {
         if (row.kind === "session") return row.id
+        if (row.kind === "report") return row.report.url
         return row.kind === "group" ? row.dir : row.label
       })
       const [now, setNow] = createSignal(Date.now(), { equals: (a, b) => Math.abs(a - b) < 60_000 })
@@ -634,12 +739,13 @@ export default Plugin.define({
           return directoryRows
         }
         const sessions = readRecent(ROOT_LIMIT, rootSession() ?? "", waiting(), reviewIDs())
-        if (recent?.sessions === sessions) return recent.rows
+        const reports = outstanding()
+        if (recent?.sessions === sessions && recent.reports === reports) return recent.rows
         for (const s of sessions) if (s.title) titles.set(s.id, s.title)
-        recent = { sessions, rows: retain(buildRows(sessions, waiting())) }
+        recent = { sessions, reports, rows: retain(buildRows(sessions, waiting(), reports)) }
         return recent.rows
       })
-      createEffect(on(reviewIDs, tree.refresh, { defer: true }))
+      createEffect(on([reviewIDs, outstanding], tree.refresh, { defer: true }))
       let scroller: any
       const showProjects = (next: boolean) => {
         if (projects() === next) return
@@ -667,10 +773,14 @@ export default Plugin.define({
           <Show when={tree().error || reviews().error}>
             <text fg={c.attention()}>{cut("db: " + (tree().error || reviews().error), width() - 2)}</text>
           </Show>
+          <Show when={chain().error}>
+            <text fg={c.attention()} onMouseUp={chooseReport}>Chain Reviewer unavailable</text>
+          </Show>
           <scrollbox ref={(el: any) => (scroller = el)} flexGrow={1}>
           <For each={tree().value ?? []}>
             {(row) => {
               if (row.kind === "section") return <text fg={c.text()} attributes={1}>{cut(row.label, width() - 2)}</text>
+              if (row.kind === "report") return <ReportRow report={row.report} width={width} />
               if (row.kind === "group") {
                 const active = () => pageDir() === row.dir
                 // Where ⌘N goes: this group's name is bright and bold.
@@ -869,7 +979,7 @@ export default Plugin.define({
                 </box>
               )}
             </Show>
-            <Show when={width() >= 16 && !pageDir()}>
+            <Show when={width() >= 16 && !pageDir() && !onReportPage()}>
               <box
                 position="absolute"
                 left={-box().x}
@@ -887,6 +997,54 @@ export default Plugin.define({
                   <Lizard bg={c.bg} />
                 </Show>
               </box>
+            </Show>
+          </box>
+        )
+      },
+    })
+
+    const stopReport = ctx.ui.router.register({
+      name: REPORT,
+      render: (props: { data?: { backTo?: string } }) => {
+        const back = () => {
+          const id = props.data?.backTo
+          ctx.ui.router.navigate(plainRoute(id ? { type: "session", sessionID: id } : undefined))
+        }
+        useKeyboard((key: any) => {
+          if (key.name === "escape") back()
+        })
+        return (
+          <box width="100%" height="100%" flexDirection="column" paddingX={2}>
+            <box height={1} flexDirection="row" columnGap={3}>
+              <text fg={c.accent()} onMouseUp={back}>← Back</text>
+              <text fg={c.text()} attributes={1}>Chain Reviewer</text>
+            </box>
+            <Show when={currentReport()} fallback={<text fg={c.muted()}>{chain().error ?? "This revision is no longer in the review inbox."}</text>}>
+              {(report) => (
+                <>
+                  <box flexDirection="row" flexWrap="wrap" columnGap={3} marginTop={1}>
+                    <text fg={c.text()} attributes={1}>{`${report().project} · ${reportTitle(report())}`}</text>
+                    <text fg={c.muted()}>{report().revision.slice(0, 8)}</text>
+                    <text fg={c.accent()} onMouseUp={() => openUrl(report().url)}>Open in GitLab ↗</text>
+                    <text fg={c.accent()} onMouseUp={toggleReview}>{reviewed(report()) ? "Mark for review" : "✓ Reviewed"}</text>
+                  </box>
+                  <scrollbox flexGrow={1} focused>
+                    <For each={report().findings} fallback={<text fg={c.muted()}>No findings retained.</text>}>
+                      {(finding, i) => (
+                        <box flexDirection="column" marginTop={1} flexShrink={0}>
+                          <text fg={finding.severity === "critical" ? c.attention() : c.accent()} attributes={1}>
+                            {`${i() + 1}. ${finding.severity} — ${finding.claim}`}
+                          </text>
+                          <text fg={c.muted()}>{finding.location}</text>
+                          <text fg={c.text()} marginTop={1}>{finding.scenario}</text>
+                          <text fg={c.text()} marginTop={1}>{finding.reason}</text>
+                        </box>
+                      )}
+                    </For>
+                  </scrollbox>
+                  <text fg={c.faint()}>Esc back · Ctrl+X V toggle reviewed</text>
+                </>
+              )}
             </Show>
           </box>
         )
@@ -1376,6 +1534,7 @@ export default Plugin.define({
       clearInterval(waitingTimer)
       clearInterval(retitleTimer)
       if (typeof stopRoute === "function") stopRoute()
+      if (typeof stopReport === "function") stopReport()
       if (typeof stopCommands === "function") stopCommands()
       if (typeof stopListen === "function") stopListen()
       rmSync(file, { force: true })
