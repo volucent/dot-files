@@ -36,6 +36,7 @@ import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { modelTag, snapshotModel, usageLabel } from "./model"
+import { claudeMeters, limitLine, readCodexLimits, type Meter } from "./limits"
 import { stableRows, threadTitle } from "./rows"
 import { readChainReviews, reportTitle, type ChainReview } from "./chain-reviews"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
@@ -45,7 +46,7 @@ import { cleanupSession, reviewWithAstra } from "./session-actions"
 import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, installFinderLinks, openLocal, type Remote, type Review } from "./links"
 import {
   historyReader, sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts,
-  usageOfTree, usageReader, modelHistory, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil,
+  usageOfTree, usageReader, modelHistory, latestClaudeLimits, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil,
   initialInbox, pendingReviews, reviewTarget, type ReviewInbox, type SessionRow, type Subagent, type Usage,
 } from "./db"
 
@@ -279,6 +280,20 @@ export default Plugin.define({
       setHistoryError(true)
     }
     const readUsage = usageReader(REFRESH_MS, history)
+    // Share one request across session changes. Only refresh while a sidebar is visible.
+    const [codex, setCodex] = createSignal<Meter[]>()
+    const [claude, setClaude] = createSignal<{ at: number; meters: Meter[] }>()
+    const limitRequests = new AbortController()
+    let refreshLimitsAt = 0
+    const refreshLimits = () => {
+      if (Date.now() < refreshLimitsAt) return
+      refreshLimitsAt = Date.now() + 300_000
+      void readCodexLimits(limitRequests.signal).then(setCodex, () => setCodex([]))
+      try {
+        const snapshot = latestClaudeLimits()
+        setClaude(snapshot && { at: snapshot.at, meters: claudeMeters(snapshot.windows) })
+      } catch { setClaude(undefined) }
+    }
     const models = ctx.data.location.model
     const location = ctx.location ?? ctx.data.location.default()
     const catalogReady = models && location ? Promise.resolve(models.sync(location)).catch(() => {}) : undefined
@@ -1314,6 +1329,13 @@ export default Plugin.define({
             return input.sessionID
           }
         }
+        refreshLimits()
+        const [limitsNow, setLimitsNow] = createSignal(Date.now())
+        const limitTimer = setInterval(() => {
+          setLimitsNow(Date.now())
+          refreshLimits()
+        }, 30_000)
+        onCleanup(() => clearInterval(limitTimer))
         const stats = poll(() => ({
           tree: usageOfTree(root()),
           ...readUsage(startOfDay()),
@@ -1350,6 +1372,12 @@ export default Plugin.define({
         const subs = poll(() => retainSubs(subagents(root())), 2000)
         const workers = createMemo(() => subs().value ?? [])
         const [now, setNow] = createSignal(Date.now())
+        const live = (meters?: Meter[]) => meters?.filter((m) => m.reset > limitsNow()) ?? []
+        const limitRows = (provider: string, meters: () => Meter[] | undefined) => (
+          <For each={live(meters())} fallback={<text fg={c.faint()}>{provider + (meters() ? " unavailable" : " loading…")}</text>}>
+            {(m) => <text fg={m.left <= 10 ? c.attention() : m.left <= 25 ? c.busy() : c.muted()}>{limitLine(provider, m)}</text>}
+          </For>
+        )
         const clock = setInterval(() => (subs().value ?? []).some((x) => x.busy || waiting().has(x.id)) && setNow(Date.now()), 1000)
         onCleanup(() => clearInterval(clock))
         const shownSubs = createMemo(() => {
@@ -1448,6 +1476,14 @@ export default Plugin.define({
                   </For>
                 </box>
               )}
+            </Show>
+            <text> </text>
+            <text fg={c.text()} attributes={1}>Account limits</text>
+            <text fg={c.faint()}>{"            Left  Resets"}</text>
+            {limitRows("Codex", codex)}
+            {limitRows("Claude", () => claude()?.meters ?? [])}
+            <Show when={claude() && live(claude()?.meters).length}>
+              <text fg={c.faint()}>{"Claude updated " + ago(claude()!.at, limitsNow())}</text>
             </Show>
           </box>
         )
@@ -1555,6 +1591,7 @@ export default Plugin.define({
     const stopListen = ctx.data.listen?.(() => writeStatus())
     return () => {
       stopVersions()
+      limitRequests.abort()
       history?.close()
       history = undefined
       stopFinderLinks?.()

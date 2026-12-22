@@ -262,9 +262,20 @@ function modelsSince(sinceMs: number, history?: History): Array<{ provider: stri
     .all(sinceMs) as any[]
 }
 
+const WEEK = 7 * 86400_000
+export function latestClaudeLimits() {
+  const row = open().query(`
+    select time_created as at, json_extract(data, '$.native.rateLimit.unifiedWindows') as windows
+    from session_message where type = 'assistant' and time_created >= ?
+      and json_extract(data, '$.model.providerID') = 'claude-agent'
+      and json_type(data, '$.native.rateLimit.unifiedWindows') = 'object'
+    order by time_created desc limit 1
+  `).get(Date.now() - WEEK) as { at: number; windows: string } | null
+  return row ? { at: row.at, windows: JSON.parse(row.windows) } : undefined
+}
+
 // The sidebar remounts when switching threads. Share global totals across those
 // mounts, but expire them at midnight or when a message leaves the rolling week.
-const WEEK = 7 * 86400_000
 export function usageReader(refreshMs: number, history?: History) {
   const load = (day: number, now: number, version: string) => ({
     day, now, version, today: usageSince(day), week: usageSince(now - WEEK), models: modelsSince(day, history),
