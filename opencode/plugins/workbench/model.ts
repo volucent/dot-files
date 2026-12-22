@@ -31,8 +31,16 @@ export type ModelTag = { tag: string; provider: string }
 
 type CatalogModel = { id: string; providerID: string; name: string }
 
-// Claude Agent stores moving aliases (e.g. "opus") as well as pinned IDs.
-export function usageLabel(provider: string | null, model: string | null, catalog: readonly CatalogModel[]) {
+// Only consult the catalog when a response starts. A later catalog may point
+// the same alias at a different version.
+export function snapshotModel(provider: string, id: string, catalog: readonly CatalogModel[]) {
+  if (provider !== "claude-agent" || !/^(opus|fable|sonnet|haiku)$/.test(id)) return
+  const name = catalog.find((m) => m.providerID === provider && m.id === id)?.name
+  const match = name?.match(/^Claude (\w+) (\d+(?:\.\d+)?)$/i)
+  if (match && match[1].toLowerCase() === id) return `claude-${id}-${match[2].replace(".", "-")}`
+}
+
+export function usageLabel(model: string | null) {
   if (!model) return "?"
   const gpt = model.match(/^gpt-(\d+(?:\.\d+)?)-(astra|terra|sol)(?:-(fast|ultrafast))?$/)
   if (gpt) {
@@ -40,8 +48,6 @@ export function usageLabel(provider: string | null, model: string | null, catalo
     const title = (word: string) => word[0].toUpperCase() + word.slice(1)
     return `${title(family)} ${version}${variant ? ` ${title(variant)}` : ""}`
   }
-  const name = catalog.find((m) => m.providerID === provider && m.id === model)?.name
-  if (name?.startsWith("Claude ")) return name.slice(7)
   const match = model.match(/^(?:claude-)?(opus|fable|sonnet|haiku)(?:-(\d{1,2})(?:[.-](\d{1,2}))?)?(?:-\d{8})?$/)
   if (!match) return model
   const [, family, major, minor] = match

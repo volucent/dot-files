@@ -13,8 +13,9 @@ const output = join(root, "tool-output", "tool_example")
 const previous = process.env.OPENCODE_DB
 process.env.OPENCODE_DB = join(root, "test.db")
 const db = new Database(process.env.OPENCODE_DB)
+db.exec("create table session_message(id, session_id, type, time_created, data)")
 const { cleanupSession, reviewWithAstra } = await import("../plugins/workbench/session-actions")
-const { historyReader, usageReader, initialInbox, pendingReviews } = await import("../plugins/workbench/db")
+const { historyReader, usageReader, modelHistory, initialInbox, pendingReviews } = await import("../plugins/workbench/db")
 afterAll(() => {
   db.close()
   if (previous === undefined) delete process.env.OPENCODE_DB
@@ -93,10 +94,9 @@ test("idle history refreshes on external writes, prompt changes and timer expiry
 })
 
 test("usage refreshes after writes, at midnight and when the oldest message leaves the week", () => {
-  db.exec("create table session_message(session_id, type, time_created, data)")
   const read = usageReader(3000)
   const day = new Date(2026, 1, 10).getTime()
-  const add = (at: number) => db.run("insert into session_message values('a','assistant',?,?)",
+  const add = (at: number) => db.run("insert into session_message values(null,'a','assistant',?,?)",
     [at, JSON.stringify({ tokens: { input: 10, output: 5 }, model: { id: "example" } })])
   try {
     setSystemTime(new Date(day))
@@ -112,7 +112,7 @@ test("usage refreshes after writes, at midnight and when the oldest message leav
     expect(read(day).week.input).toBe(10)
     expect(read(day).today.input).toBe(10)
     for (const id of ["opus", "fable", "claude-opus-5-5", "sonnet"]) {
-      db.run("insert into session_message values('a','assistant',?,?)",
+      db.run("insert into session_message values(null,'a','assistant',?,?)",
         [day, JSON.stringify({ model: { providerID: "claude-agent", id }, tokens: { output: 3 } })])
     }
     setSystemTime(new Date(day + 9000))
@@ -122,6 +122,29 @@ test("usage refreshes after writes, at midnight and when the oldest message leav
     expect(read(day + 86400_000).today.input).toBe(0)
   } finally {
     setSystemTime()
+  }
+})
+
+test("usage keeps versions across alias changes, duplicate events and restarts", () => {
+  const path = join(root, "versions.sqlite")
+  const day = new Date(2026, 2, 1).getTime()
+  for (const [i, id] of ["opus", "opus", "opus", "claude-opus-5-6", "claude-opus-5-5"].entries()) {
+    db.run("insert into session_message values(?,'a','assistant',?,?)",
+      [`m${i}`, day, JSON.stringify({ model: { providerID: "claude-agent", id }, tokens: { output: 2 ** i } })])
+  }
+  const first = modelHistory(path)
+  first.record("m1", "opus", "claude-opus-5-6")
+  first.close()
+  const next = modelHistory(path)
+  try {
+    const read = usageReader(0, next)
+    expect(read(day).models.find(m => m.model === "opus")?.tokens).toBe(5)
+    for (const id of ["m1", "m2", "m4"]) next.record(id, "opus", "claude-opus-5-7")
+    expect(read(day).models.map(m => [m.model, m.tokens])).toEqual([
+      ["claude-opus-5-5", 16], ["claude-opus-5-6", 10], ["claude-opus-5-7", 4], ["opus", 1],
+    ])
+  } finally {
+    next.close()
   }
 })
 

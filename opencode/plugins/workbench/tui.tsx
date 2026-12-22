@@ -35,7 +35,7 @@ import { createEffect, createMemo, createSelector, createSignal, For, Show, on, 
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
-import { modelTag, usageLabel } from "./model"
+import { modelTag, snapshotModel, usageLabel } from "./model"
 import { stableRows, threadTitle } from "./rows"
 import { readChainReviews, reportTitle, type ChainReview } from "./chain-reviews"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
@@ -45,7 +45,7 @@ import { cleanupSession, reviewWithAstra } from "./session-actions"
 import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, installFinderLinks, openLocal, type Remote, type Review } from "./links"
 import {
   historyReader, sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts,
-  usageOfTree, usageReader, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil,
+  usageOfTree, usageReader, modelHistory, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil,
   initialInbox, pendingReviews, reviewTarget, type ReviewInbox, type SessionRow, type Subagent, type Usage,
 } from "./db"
 
@@ -269,11 +269,30 @@ export default Plugin.define({
   id: "local.workbench",
   setup(context) {
     const ctx: any = context
-    const readUsage = usageReader(REFRESH_MS)
+    const observingSince = Date.now()
+    let history: ReturnType<typeof modelHistory> | undefined
+    const [historyError, setHistoryError] = createSignal(false)
+    try {
+      mkdirSync(STATUS_DIR, { recursive: true })
+      history = modelHistory(join(STATUS_DIR, "model-versions.sqlite"))
+    } catch {
+      setHistoryError(true)
+    }
+    const readUsage = usageReader(REFRESH_MS, history)
     const models = ctx.data.location.model
     const location = ctx.location ?? ctx.data.location.default()
-    if (models && location) void Promise.resolve(models.sync(location)).catch(() => {})
-    const catalog = createMemo(() => location ? models?.list(location) ?? [] : [])
+    const catalogReady = models && location ? Promise.resolve(models.sync(location)).catch(() => {}) : undefined
+    const stopVersions = ctx.data.on("session.step.started", async ({ data }: any) => {
+      if (!location || data.started < observingSince || data.model?.providerID !== "claude-agent") return
+      try {
+        const { providerID, id } = data.model
+        if (!models?.list(location)?.length) await catalogReady
+        const version = snapshotModel(providerID, id, models?.list(location) ?? [])
+        if (version) history?.record(data.assistantMessageID, id, version)
+      } catch {
+        setHistoryError(true)
+      }
+    })
     const color = (pick: (t: any) => string | undefined, fallback: string) => () => {
       try {
         return pick(ctx.theme) ?? fallback
@@ -1414,6 +1433,9 @@ export default Plugin.define({
             <Show when={stats().error}>
               <text fg={c.attention()}>{"db: " + stats().error}</text>
             </Show>
+            <Show when={historyError()}>
+              <text fg={c.attention()}>Could not save model history</text>
+            </Show>
             <Show when={stats().value}>
               {(s) => (
                 <box flexDirection="column">
@@ -1422,7 +1444,7 @@ export default Plugin.define({
                   <text fg={c.muted()}>{line("Today", s().today, `  ${s().today.sessions} ses`)}</text>
                   <text fg={c.muted()}>{line("7 days", s().week, `  ${s().week.sessions} ses`)}</text>
                   <For each={s().models}>
-                    {(m) => <text fg={c.faint()}>{`  ${cut(usageLabel(m.provider, m.model, catalog()), 18).padEnd(18)} ${fmt(m.tokens)}`}</text>}
+                    {(m) => <text fg={c.faint()}>{`  ${cut(usageLabel(m.model), 18).padEnd(18)} ${fmt(m.tokens)}`}</text>}
                   </For>
                 </box>
               )}
@@ -1532,6 +1554,9 @@ export default Plugin.define({
     const statusTimer = setInterval(writeStatus, 2000)
     const stopListen = ctx.data.listen?.(() => writeStatus())
     return () => {
+      stopVersions()
+      history?.close()
+      history = undefined
       stopFinderLinks?.()
       stopReviewEvents.forEach((stop) => stop())
       clearInterval(statusTimer)

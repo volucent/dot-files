@@ -218,15 +218,46 @@ export function usageOfTree(rootID: string): Usage & { children: number } {
   return row
 }
 
-// Tokens per model since `sinceMs`, biggest first.
-function modelsSince(sinceMs: number): Array<{ provider: string | null; model: string | null; tokens: number }> {
-  return open()
+// Keep the growing per-message index separate from OpenCode's read-only DB
+// and from settings that would need rewriting in full on every response.
+export function modelHistory(path: string) {
+  const writer = new Database(path)
+  const reader = new Database(DB_PATH, { readonly: true })
+  try {
+    writer.exec(`pragma busy_timeout = 250;
+      create table if not exists versions(message text primary key, alias text, model text)`)
+    reader.run("attach database ? as history", [path])
+  } catch (error) {
+    reader.close()
+    writer.close()
+    throw error
+  }
+  return {
+    reader,
+    record(message: string, alias: string, model: string) {
+      writer.query("insert or ignore into versions values (?, ?, ?)").run(message, alias, model)
+    },
+    version: () => (reader.query("pragma history.data_version").get() as { data_version: number }).data_version,
+    close() { reader.close(); writer.close() },
+  }
+}
+
+type History = ReturnType<typeof modelHistory>
+
+// Tokens per model since `sinceMs`, biggest first. Only replace the original
+// alias: a pinned ID in the message always wins over a catalog snapshot.
+function modelsSince(sinceMs: number, history?: History): Array<{ provider: string | null; model: string | null; tokens: number }> {
+  const id = "json_extract(data, '$.model.id')"
+  return (history?.reader ?? open())
     .query(
       `select json_extract(data, '$.model.providerID') as provider,
-              json_extract(data, '$.model.id') as model,
+              ${history ? `coalesce(v.model, ${id})` : id} as model,
               sum(coalesce(json_extract(data, '$.tokens.input'), 0) + coalesce(json_extract(data, '$.tokens.output'), 0)) as tokens
-       from session_message where type = 'assistant' and time_created >= ?1
-       group by provider, model order by tokens desc, model`,
+       from session_message
+       ${history ? `left join history.versions v on v.message = session_message.id
+         and v.alias = ${id} and json_extract(data, '$.model.providerID') = 'claude-agent'` : ""}
+       where type = 'assistant' and time_created >= ?1
+       group by 1, 2 order by tokens desc, 2`,
     )
     .all(sinceMs) as any[]
 }
@@ -234,14 +265,14 @@ function modelsSince(sinceMs: number): Array<{ provider: string | null; model: s
 // The sidebar remounts when switching threads. Share global totals across those
 // mounts, but expire them at midnight or when a message leaves the rolling week.
 const WEEK = 7 * 86400_000
-export function usageReader(refreshMs: number) {
-  const load = (day: number, now: number, version: number) => ({
-    day, now, version, today: usageSince(day), week: usageSince(now - WEEK), models: modelsSince(day),
+export function usageReader(refreshMs: number, history?: History) {
+  const load = (day: number, now: number, version: string) => ({
+    day, now, version, today: usageSince(day), week: usageSince(now - WEEK), models: modelsSince(day, history),
   })
   let last: ReturnType<typeof load> | undefined
   return (day: number) => {
     const now = Date.now()
-    const version = dataVersion()
+    const version = `${dataVersion()}:${history?.version()}`
     if (!last || day !== last.day || now < last.now ||
         (last.week.oldest !== null && last.week.oldest < now - WEEK) ||
         (version !== last.version && now - last.now >= refreshMs)) {
