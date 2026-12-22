@@ -429,16 +429,21 @@ export type Subagent = {
   outcome: string | null
 }
 
-// Every subsession under a root session (subagents and theirs), in the order
-// they were started, with when each last became busy or idle.
-export function subagents(rootID: string): Subagent[] {
-  const rows = open()
-    .query(
-      `with recursive tree(id, depth) as (
+const SUBAGENT_TREE = `with recursive tree(id, depth) as (
          select id, 1 from session_v2 where parent_id = ?1 and time_archived is null
          union all
          select s.id, t.depth + 1 from session_v2 s join tree t on s.parent_id = t.id where s.time_archived is null
-       )
+       )`
+
+export function subagentCount(rootID: string) {
+  return (open().query(`${SUBAGENT_TREE} select count(*) as total from tree`).get(rootID) as { total: number }).total
+}
+
+// Fetch titles and status only when opening the picker.
+export function subagents(rootID: string): Subagent[] {
+  const rows = open()
+    .query(
+      `${SUBAGENT_TREE}
        select s.id, t.depth, s.title, s.agent, s.time_created as created,
               coalesce(s.time_busy, s.time_created) as busySince, coalesce(s.time_idle, 0) as idleAt,
               (coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0)

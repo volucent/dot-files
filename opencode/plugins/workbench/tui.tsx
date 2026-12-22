@@ -46,7 +46,7 @@ import { cleanupSession, reviewWithAstra } from "./session-actions"
 import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, installFinderLinks, openLocal, type Remote, type Review } from "./links"
 import {
   historyReader, sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts,
-  usageOfTree, usageReader, modelHistory, latestClaudeLimits, lastProject, subagents, recentRoots, cleanupFamily, iterationUntil,
+  usageOfTree, usageReader, modelHistory, latestClaudeLimits, lastProject, subagentCount, subagents, recentRoots, cleanupFamily, iterationUntil,
   initialInbox, pendingReviews, reviewTarget, type ReviewInbox, type SessionRow, type Subagent, type Usage,
 } from "./db"
 
@@ -171,14 +171,6 @@ function fmt(n: number): string {
 function cut(s: string, width: number): string {
   if (width <= 1) return ""
   return s.length <= width ? s : s.slice(0, width - 1) + "…"
-}
-
-// How long something took or has been going: 42s, 3m05s, 1h05m.
-function elapsed(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000))
-  if (s < 60) return `${s}s`
-  if (s < 3600) return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`
-  return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`
 }
 
 function age(ms: number, now: number): string {
@@ -1268,47 +1260,6 @@ export default Plugin.define({
       if (s.outcome === "interrupted") return "■"
       return s.outcome === "succeeded" ? "✓" : "·"
     }
-    // One subagent: its state mark, title and how long it ran or has run so
-    // far. Click to open it.
-    const SubagentLine = (props: { s: Subagent; now: number; viewing: boolean }) => {
-      const [hover, setHover] = createSignal(false)
-      const needsYou = () => waiting().has(props.s.id)
-      const time = () =>
-        props.s.busy || needsYou() ? elapsed(props.now - props.s.busySince) : elapsed((props.s.idleAt || props.s.created) - props.s.created)
-      const name = () => {
-        const t = props.s.title ?? "Subagent"
-        return props.s.agent && props.s.agent !== "general" ? `${props.s.agent}: ${t}` : t
-      }
-      const indent = () => "  ".repeat(Math.max(0, props.s.depth - 1))
-      const fg = () =>
-        needsYou() || (!props.s.busy && props.s.outcome === "failed")
-          ? c.attention()
-          : props.s.busy
-            ? c.busy()
-            : hover() || props.viewing
-              ? c.text()
-              : c.faint()
-      return (
-        <box
-          flexDirection="row"
-          height={1}
-          onMouseOver={() => setHover(true)}
-          onMouseOut={() => setHover(false)}
-          onMouseUp={() => ctx.ui.router.navigate({ type: "session", sessionID: props.s.id })}
-        >
-          <text fg={fg()} attributes={props.viewing ? 1 : 0}>
-            {(() => {
-              const head = indent() + workerMark(props.s) + " "
-              const room = PANEL_TEXT - head.length - time().length - 1
-              return head + cut(name(), room).padEnd(room) + " " + time()
-            })()}
-          </text>
-        </box>
-      )
-    }
-    // Keep the sidebar compact even for large builds. The picker has every row.
-    const SUBAGENT_ROWS = 6
-
     ctx.ui.slot({
       append: "sidebar.content",
       render: (input: { sessionID: string }) => {
@@ -1368,33 +1319,25 @@ export default Plugin.define({
         }
         const line = (label: string, u: Pick<Usage, "input" | "output" | "cost"> | undefined, extra = "") =>
           u ? `${label.padEnd(8)}${fmt(u.input + u.output).padStart(5)}${u.cost > 0 ? `  $${u.cost.toFixed(2)}` : ""}${extra}` : label
-        const retainSubs = stableRows<Subagent>((s) => s.id)
-        const subs = poll(() => retainSubs(subagents(root())), 2000)
-        const workers = createMemo(() => subs().value ?? [])
-        const [now, setNow] = createSignal(Date.now())
+        const count = poll(() => subagentCount(root()), 2000)
+        const [overSubs, setOverSubs] = createSignal(false)
         const live = (meters?: Meter[]) => meters?.filter((m) => m.reset > limitsNow()) ?? []
         const limitRows = (provider: string, meters: () => Meter[] | undefined) => (
           <For each={live(meters())} fallback={<text fg={c.faint()}>{provider + (meters() ? " unavailable" : " loading…")}</text>}>
             {(m) => <text fg={m.left <= 10 ? c.attention() : m.left <= 25 ? c.busy() : c.muted()}>{limitLine(provider, m)}</text>}
           </For>
         )
-        const clock = setInterval(() => (subs().value ?? []).some((x) => x.busy || waiting().has(x.id)) && setNow(Date.now()), 1000)
-        onCleanup(() => clearInterval(clock))
-        const shownSubs = createMemo(() => {
-          const all = workers()
-          const groups = Map.groupBy(all, workerMark)
+        const chooseSub = async () => {
+          const groups = Map.groupBy(subagents(root()), workerMark)
           const order = ["!", "●", "✗", "✓", "■", "·"]
           const sorted = order.flatMap((mark) => {
             const rows = groups.get(mark) ?? []
             return mark === "!" || mark === "●" ? rows : rows.sort((a, b) => b.idleAt - a.idleAt)
           })
-          const summary = order.filter((m) => groups.has(m)).map((m) => `${m}${groups.get(m)!.length}`).join("  ")
-          return { sorted, summary, rows: sorted.slice(0, SUBAGENT_ROWS) }
-        })
-        const chooseSub = async () => {
+          if (!sorted.length) return count.refresh()
           const sessionID = await ctx.ui.dialog.select({
             title: "Subagents",
-            options: shownSubs().sorted.map((s) => ({
+            options: sorted.map((s) => ({
               title: `${workerMark(s)} ${s.title || "Subagent"}`,
               value: s.id,
               description: s.id === input.sessionID ? "Current" : s.agent,
@@ -1427,19 +1370,11 @@ export default Plugin.define({
               </Show>
               <text> </text>
             </Show>
-            <Show when={shownSubs().rows.length > 0}>
-              <box flexDirection="row" height={1} onMouseUp={() => void chooseSub()}>
-                <text fg={c.text()} attributes={1}>
-                  Subagents
-                </text>
-                <text fg={c.muted()}>{"  " + cut(shownSubs().summary, PANEL_TEXT - "Subagents  ".length)}</text>
+            <Show when={count().value}>
+              <box height={1} onMouseOver={() => setOverSubs(true)} onMouseOut={() => setOverSubs(false)}
+                onMouseUp={(e: any) => { if (e.button === 0) void chooseSub() }}>
+                <text fg={overSubs() ? c.accent() : c.text()} attributes={1}>{`Subagents (${count().value})`}</text>
               </box>
-              <For each={shownSubs().rows}>
-                {(x) => <SubagentLine s={x} now={now()} viewing={x.id === input.sessionID} />}
-              </For>
-              <Show when={shownSubs().sorted.length > SUBAGENT_ROWS}>
-                <text fg={c.accent()} onMouseUp={() => void chooseSub()}>{`  View all ${shownSubs().sorted.length} subagents →`}</text>
-              </Show>
               <text> </text>
             </Show>
             <text fg={c.text()} attributes={1}>
