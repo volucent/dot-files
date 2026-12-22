@@ -23,8 +23,7 @@
 // - Right panel footer: for a worktree session, the repo it belongs to.
 // - Right: the session's Linear ticket and its GitLab/GitHub MR, PR or branch
 //   (click to open), worktree status, and usage
-//   for the session tree, today and the last 7 days, under opencode's own
-//   Context section.
+//   for the session tree, today and the last 7 days. Context stays below the prompt.
 // - Middle: original repo and session title above the conversation, and
 //   "Jump to my last prompt" above the prompt box.
 // - A small grey lizard at the bottom of the left panel that blinks now and then.

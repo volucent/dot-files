@@ -3,5 +3,5 @@
   "theme": { "name": "slate", "mode": "dark" },
   "session": { "sidebar": "auto", "markdown": "rendered", "tps": true },
   "tabs": { "mode": "on", "layout": "vertical", "indicators": "status" },
-  "plugins": ["-opencode.sidebar.mcp", "-opencode.notifications", "./quiet-hive"]
+  "plugins": ["-opencode.sidebar.context", "-opencode.sidebar.mcp", "-opencode.notifications", "./quiet-hive"]
 }
