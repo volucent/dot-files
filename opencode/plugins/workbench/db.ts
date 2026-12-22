@@ -219,13 +219,14 @@ export function usageOfTree(rootID: string): Usage & { children: number } {
 }
 
 // Tokens per model since `sinceMs`, biggest first.
-function modelsSince(sinceMs: number): Array<{ model: string; tokens: number }> {
+function modelsSince(sinceMs: number): Array<{ provider: string | null; model: string | null; tokens: number }> {
   return open()
     .query(
-      `select json_extract(data, '$.model.id') as model,
-              sum(json_extract(data, '$.tokens.input') + json_extract(data, '$.tokens.output')) as tokens
+      `select json_extract(data, '$.model.providerID') as provider,
+              json_extract(data, '$.model.id') as model,
+              sum(coalesce(json_extract(data, '$.tokens.input'), 0) + coalesce(json_extract(data, '$.tokens.output'), 0)) as tokens
        from session_message where type = 'assistant' and time_created >= ?1
-       group by model order by tokens desc limit 3`,
+       group by provider, model order by tokens desc, model`,
     )
     .all(sinceMs) as any[]
 }

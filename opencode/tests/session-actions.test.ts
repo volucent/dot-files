@@ -107,10 +107,17 @@ test("usage refreshes after writes, at midnight and when the oldest message leav
     expect(read(day)).toBe(initial)
     setSystemTime(new Date(day + 3000))
     expect(read(day).week.input).toBe(20)
-    expect(read(day).models).toEqual([{ model: "example", tokens: 15 }])
+    expect(read(day).models).toEqual([{ provider: null, model: "example", tokens: 15 }])
     setSystemTime(new Date(day + 6000))
     expect(read(day).week.input).toBe(10)
     expect(read(day).today.input).toBe(10)
+    for (const id of ["opus", "fable", "claude-opus-5-5", "sonnet"]) {
+      db.run("insert into session_message values('a','assistant',?,?)",
+        [day, JSON.stringify({ model: { providerID: "claude-agent", id }, tokens: { output: 3 } })])
+    }
+    setSystemTime(new Date(day + 9000))
+    expect(read(day).models).toHaveLength(5)
+    expect(read(day).models).toContainEqual({ provider: "claude-agent", model: "opus", tokens: 3 })
     setSystemTime(new Date(day + 86400_000))
     expect(read(day + 86400_000).today.input).toBe(0)
   } finally {

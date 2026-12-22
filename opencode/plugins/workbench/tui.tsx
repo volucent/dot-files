@@ -35,7 +35,7 @@ import { createEffect, createMemo, createSelector, createSignal, For, Show, on, 
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
-import { modelTag } from "./model"
+import { modelTag, usageLabel } from "./model"
 import { stableRows, threadTitle } from "./rows"
 import { readChainReviews, reportTitle, type ChainReview } from "./chain-reviews"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
@@ -270,6 +270,10 @@ export default Plugin.define({
   setup(context) {
     const ctx: any = context
     const readUsage = usageReader(REFRESH_MS)
+    const models = ctx.data.location.model
+    const location = ctx.location ?? ctx.data.location.default()
+    if (models && location) void Promise.resolve(models.sync(location)).catch(() => {})
+    const catalog = createMemo(() => location ? models?.list(location) ?? [] : [])
     const color = (pick: (t: any) => string | undefined, fallback: string) => () => {
       try {
         return pick(ctx.theme) ?? fallback
@@ -1418,7 +1422,7 @@ export default Plugin.define({
                   <text fg={c.muted()}>{line("Today", s().today, `  ${s().today.sessions} ses`)}</text>
                   <text fg={c.muted()}>{line("7 days", s().week, `  ${s().week.sessions} ses`)}</text>
                   <For each={s().models}>
-                    {(m) => <text fg={c.faint()}>{`  ${cut(m.model ?? "?", 18).padEnd(18)} ${fmt(m.tokens)}`}</text>}
+                    {(m) => <text fg={c.faint()}>{`  ${cut(usageLabel(m.provider, m.model, catalog()), 18).padEnd(18)} ${fmt(m.tokens)}`}</text>}
                   </For>
                 </box>
               )}

@@ -29,6 +29,20 @@ const NOISE = new Set(["models", "latest", "preview", "instruct", "chat", "pro",
 
 export type ModelTag = { tag: string; provider: string }
 
+type CatalogModel = { id: string; providerID: string; name: string }
+
+// Claude Agent stores moving aliases (e.g. "opus") as well as pinned IDs.
+export function usageLabel(provider: string | null, model: string | null, catalog: readonly CatalogModel[]) {
+  if (!model) return "?"
+  const name = catalog.find((m) => m.providerID === provider && m.id === model)?.name
+  if (name?.startsWith("Claude ")) return name.slice(7)
+  const match = model.match(/^(?:claude-)?(opus|fable|sonnet|haiku)(?:-(\d{1,2})(?:[.-](\d{1,2}))?)?(?:-\d{8})?$/)
+  if (!match) return model
+  const [, family, major, minor] = match
+  const version = [major, minor].filter(Boolean).join(".")
+  return family[0].toUpperCase() + family.slice(1) + (version ? ` ${version}` : "")
+}
+
 export function modelTag(id: string | undefined, provider = ""): ModelTag | undefined {
   if (!id) return undefined
   const name = id.toLowerCase().split("/").pop()!
