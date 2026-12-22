@@ -34,6 +34,12 @@ type CatalogModel = { id: string; providerID: string; name: string }
 // Claude Agent stores moving aliases (e.g. "opus") as well as pinned IDs.
 export function usageLabel(provider: string | null, model: string | null, catalog: readonly CatalogModel[]) {
   if (!model) return "?"
+  const gpt = model.match(/^gpt-(\d+(?:\.\d+)?)-(astra|terra|sol)(?:-(fast|ultrafast))?$/)
+  if (gpt) {
+    const [, version, family, variant] = gpt
+    const title = (word: string) => word[0].toUpperCase() + word.slice(1)
+    return `${title(family)} ${version}${variant ? ` ${title(variant)}` : ""}`
+  }
   const name = catalog.find((m) => m.providerID === provider && m.id === model)?.name
   if (name?.startsWith("Claude ")) return name.slice(7)
   const match = model.match(/^(?:claude-)?(opus|fable|sonnet|haiku)(?:-(\d{1,2})(?:[.-](\d{1,2}))?)?(?:-\d{8})?$/)
