@@ -109,24 +109,22 @@ test("review links include later messages and replies but skip tool output and r
   expect(sessionTexts("empty").messages).toEqual([])
 })
 
-test("usage refreshes after writes, at midnight and when the oldest message leaves the week", () => {
+test("daily usage refreshes after writes and at midnight", () => {
   const read = usageReader(3000)
   const day = new Date(2026, 1, 10).getTime()
   const add = (at: number) => db.run("insert into session_message(session_id,type,time_created,data) values('a','assistant',?,?)",
     [at, JSON.stringify({ tokens: { input: 10, output: 5 }, model: { id: "example" } })])
   try {
     setSystemTime(new Date(day))
-    add(day - 7 * 86400_000 + 5000)
+    add(day - 1)
     const initial = read(day)
-    expect(initial.week.input).toBe(10)
+    expect(initial.today.input).toBe(0)
+    expect(initial.models).toEqual([])
     add(day)
     expect(read(day)).toBe(initial)
     setSystemTime(new Date(day + 3000))
-    expect(read(day).week.input).toBe(20)
-    expect(read(day).models).toEqual([{ provider: null, model: "example", tokens: 15 }])
-    setSystemTime(new Date(day + 6000))
-    expect(read(day).week.input).toBe(10)
     expect(read(day).today.input).toBe(10)
+    expect(read(day).models).toEqual([{ provider: null, model: "example", tokens: 15 }])
     for (const id of ["opus", "fable", "claude-opus-5-5", "sonnet"]) {
       db.run("insert into session_message(session_id,type,time_created,data) values('a','assistant',?,?)",
         [day, JSON.stringify({ model: { providerID: "claude-agent", id }, tokens: { output: 3 } })])

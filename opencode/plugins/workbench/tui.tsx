@@ -20,7 +20,7 @@
 //   or else the project you worked in last. "+" starts a session in a project.
 // - Right: the session's Linear ticket and its GitLab/GitHub MR, PR or branch
 //   (click to open), worktree status, and usage
-//   for the session tree, today and the last 7 days. Context stays below the prompt.
+//   for the session tree and today. Context stays below the prompt.
 // - Middle: original repo and session title above the conversation, and
 //   "Jump to my last prompt" above the prompt box.
 // - A small grey lizard at the bottom of the left panel that blinks now and then.
@@ -1415,8 +1415,6 @@ export default Plugin.define({
                   <For each={s().models}>
                     {(m) => <text fg={c.faint()}>{tokenLine(usageLabel(m.model), m.tokens)}</text>}
                   </For>
-                  <text> </text>
-                  <text fg={c.muted()}>{totalLine("7 days", s().week)}</text>
                 </box>
               )}
             </Show>
