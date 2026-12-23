@@ -2,7 +2,7 @@
 // Workbench: a Claude-desktop-like layout for opencode, built only on
 // opencode's plugin API and its own database (no third-party code).
 //
-// - Left: recent sessions across projects, or an alphabetical project directory.
+// - Left: per-project attention slots above working sessions and history.
 //   To review survives navigation. Reply, click ✓, or use Ctrl+X V to clear
 //   a response. The shortcut also puts the current thread back in the queue.
 //   Completed MR reports share this queue. Reopen reviewed reports from
@@ -34,6 +34,7 @@ import { basename, join, resolve } from "node:path"
 import { modelTag, snapshotModel, usageLabel } from "./model"
 import { claudeMeters, limitLine, readCodexLimits, type Meter } from "./limits"
 import { stableRows, threadTitle } from "./rows"
+import { attentionPage, attentionQueue } from "./attention"
 import { readChainReviews, reportTitle, type ChainReview } from "./chain-reviews"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadTitled, markTitled, reviewTitle } from "./titles"
@@ -114,6 +115,7 @@ function frogLines(bg: string): Record<FrogFrame, Run[][]> {
   return lines
 }
 const FROG_HEIGHT = 11 // 10 lines plus a blank line above
+const LIZARD_MIN_HEIGHT = 32
 
 // The session title box at the top of opencode's right panel. There is no
 // option or slot for it, so it is found from one of our own sidebar sections:
@@ -216,43 +218,7 @@ type Row =
   | { kind: "section"; label: string }
   | { kind: "group"; label: string; dir: string }
   | { kind: "report"; report: ChainReview }
-  | { kind: "session"; id: string; project: string; title: string; depth: number; busy: boolean; unread: boolean; iterating: boolean; updated: number }
-
-// Subsessions are hidden unless they wait for your input (a permission or a
-// question), or lead to one that does. Roots always show.
-function buildRows(sessions: SessionRow[], waiting: Set<string>, reports: ChainReview[]): Row[] {
-  const byParent = new Map<string, SessionRow[]>()
-  for (const s of sessions) {
-    if (s.parentID) {
-      const list = byParent.get(s.parentID) ?? []
-      list.push(s)
-      byParent.set(s.parentID, list)
-    }
-  }
-  const needsYou = (s: SessionRow): boolean => waiting.has(s.id) || (byParent.get(s.id) ?? []).some(needsYou)
-  const rows: Row[] = []
-  const add = (s: SessionRow, depth: number) => {
-    rows.push({ kind: "session", id: s.id, project: s.project, title: s.title ?? (depth ? "Subsession" : "New session"), depth, busy: s.busy, unread: s.unread, iterating: s.iterating, updated: s.updated })
-    for (const k of byParent.get(s.id) ?? []) if (needsYou(k)) add(k, depth + 1)
-  }
-  // Preserve activity order within each section, with prompts taking priority.
-  const roots = sessions.filter((s) => !s.parentID)
-  const input = roots.filter(needsYou)
-  const review = roots.filter((s) => s.unread && !needsYou(s))
-  const pinned = new Set([...input, ...review])
-  if (input.length) {
-    rows.push({ kind: "section", label: `Needs input (${input.length})` })
-    for (const s of input) add(s, 0)
-  }
-  if (review.length || reports.length) {
-    rows.push({ kind: "section", label: `To review (${review.length + reports.length})` })
-    for (const report of reports) rows.push({ kind: "report", report })
-    for (const s of review) add(s, 0)
-  }
-  if ((pinned.size || reports.length) && pinned.size < roots.length) rows.push({ kind: "section", label: "Recent" })
-  for (const s of roots) if (!pinned.has(s)) add(s, 0)
-  return rows
-}
+  | (SessionRow & { kind: "session"; more?: number; weight?: number })
 
 export default Plugin.define({
   id: "local.workbench",
@@ -345,18 +311,25 @@ export default Plugin.define({
     // questions, from opencode's live store and its server, plus tabs flagged
     // for attention. Not in the database, so it comes from here.
     const [waiting, setWaiting] = createSignal(new Set<string>())
+    const [approvals, setApprovals] = createSignal(new Set<string>())
     const titles = new Map<string, string>()
     const idsOf = (res: any): string[] =>
       (res?.data ?? []).map((r: any) => r?.sessionID ?? r?.session_id ?? r?.session?.id).filter(Boolean)
     const refreshWaiting = async () => {
       const ids = new Set<string>()
-      const add = (list: unknown) => Array.isArray(list) && list.forEach((id) => typeof id === "string" && ids.add(id))
-      try { add(ctx.data.session.permission.sessions()) } catch {}
+      const permissions = new Set<string>()
+      const add = (list: unknown, approval = false) => {
+        if (Array.isArray(list)) for (const id of list) if (typeof id === "string") {
+          ids.add(id)
+          if (approval) permissions.add(id)
+        }
+      }
+      try { add(ctx.data.session.permission.sessions(), true) } catch {}
       try { add(ctx.data.session.form.sessions()) } catch {}
       add(tabs().filter((t) => t.attention).map((t) => t.sessionID))
-      for (const call of [() => ctx.client.permission.request.list({}), () => ctx.client.form.list({})]) {
-        try { add(idsOf(await call())) } catch {}
-      }
+      try { add(idsOf(await ctx.client.permission.request.list({})), true) } catch {}
+      try { add(idsOf(await ctx.client.form.list({}))) } catch {}
+      if (!Bun.deepEquals(permissions, approvals())) setApprovals(permissions)
       const prev = waiting()
       if (ids.size !== prev.size || [...ids].some((id) => !prev.has(id))) setWaiting(ids)
     }
@@ -749,48 +722,249 @@ export default Plugin.define({
       const width = props.width
       const [projects, setProjects] = createSignal(!!pageDir())
       const readRecent = historyReader(sessionTree)
-      let recent: { sessions: SessionRow[]; reports: ChainReview[]; rows: Row[] } | undefined
-      let directoryRows: Row[] = []
-      let refreshDirectoryAt = 0
-      const retain = stableRows<Row>((row) => {
+      const [page, setPage] = createSignal(0)
+      const [expanded, setExpanded] = createSignal("")
+      const rowKey = (row: Row) => {
         if (row.kind === "session") return row.id
         if (row.kind === "report") return row.report.url
         return row.kind === "group" ? row.dir : row.label
-      })
+      }
+      const retain = stableRows<Row>(rowKey)
+      const retainSlots = stableRows<Row>(rowKey)
+      const queue = attentionQueue()
       const [now, setNow] = createSignal(Date.now(), { equals: (a, b) => Math.abs(a - b) < 60_000 })
-      const tree = poll((): Row[] => {
+      const tree = poll(() => {
         setNow(Date.now())
-        if (projects()) {
-          // Refresh on entry, then less often than the live session statuses.
-          if (Date.now() < refreshDirectoryAt) return directoryRows
-          const dirs = sessionProjects()
-            .map((dir) => ({ kind: "group" as const, dir, label: basename(dir) || dir }))
-            .sort((a, b) => a.label.localeCompare(b.label) || a.dir.localeCompare(b.dir))
-          directoryRows = retain(dirs)
-          refreshDirectoryAt = Date.now() + PROJECT_REFRESH_MS
-          return directoryRows
-        }
-        const sessions = readRecent(ROOT_LIMIT, rootSession() ?? "", waiting(), reviewIDs())
-        const reports = outstanding()
-        if (recent?.sessions === sessions && recent.reports === reports) return recent.rows
-        for (const s of sessions) if (s.title) titles.set(s.id, s.title)
-        recent = { sessions, reports, rows: retain(buildRows(sessions, waiting(), reports)) }
-        return recent.rows
+        return readRecent(ROOT_LIMIT, rootSession() ?? "", waiting(), reviewIDs())
       })
-      createEffect(on([reviewIDs, outstanding], tree.refresh, { defer: true }))
+      createEffect(on(reviewIDs, tree.refresh, { defer: true }))
+      const sessions = createMemo(() => tree().value, undefined, { equals: (a, b) => a === b || Bun.deepEquals(a, b) })
+      const data = createMemo(() => {
+        const rows = sessions() ?? []
+        for (const s of rows) if (s.title) titles.set(s.id, s.title)
+        return queue(rows, waiting())
+      })
+      // Leave room for the scrollable list even with many pending projects.
+      const capacity = createMemo(() => Math.max(1, Math.min(8, Math.floor((props.height() - 5) / 2))))
+      const visible = createMemo(() => attentionPage(data(),
+        capacity(), page(),
+        (key) => settings().projects[key]?.weight ?? 1))
+      const slots = createMemo(() => retainSlots(visible().slots.map(({ session, more, weight }) =>
+        ({ ...session, kind: "session", more, weight }))))
+      const toggleWeight = (key: string) => {
+        const current = settings()
+        const project = current.projects[key]
+        const next: Settings = { ...current, projects: { ...current.projects,
+          [key]: { ...project, weight: project?.weight === 2 ? 1 : 2 } } }
+        try {
+          saveSettings(next)
+          setSettings(next)
+        } catch { toast("Could not save project weight", "error") }
+      }
+      let refreshDirectoryAt = 0
+      const [directory, setDirectory] = createSignal<Row[]>([])
+      function refreshDirectory() {
+        if (!projects() || Date.now() < refreshDirectoryAt) return
+        setDirectory(sessionProjects()
+          .map((dir) => ({ kind: "group" as const, dir, label: basename(dir) || dir }))
+          .sort((a, b) => a.label.localeCompare(b.label) || a.dir.localeCompare(b.dir)))
+        refreshDirectoryAt = Date.now() + PROJECT_REFRESH_MS
+      }
+      createEffect(on([tree, projects], () => {
+        try { refreshDirectory() } catch { toast("Could not read projects", "error") }
+      }))
+      const list = createMemo(() => {
+        if (projects()) return retain(directory())
+        const rows: Row[] = []
+        const add = (label: string, items: SessionRow[]) => {
+          if (!items.length) return
+          rows.push({ kind: "section", label })
+          for (const s of items) rows.push({ ...s, kind: "session" })
+        }
+        const { working, recent, queues } = data()
+        if (expanded()) {
+          const shown = new Set(visible().slots.map(({ session }) => session.id))
+          add(`More · ${basename(expanded())}`, (queues.get(expanded()) ?? []).filter((s) => !shown.has(s.id)))
+        }
+        add(`Working · ${working.length}`, working)
+        if (outstanding().length) {
+          rows.push({ kind: "section", label: `MR reviews · ${outstanding().length}` })
+          for (const report of outstanding()) rows.push({ kind: "report", report })
+        }
+        add("Recent", recent)
+        return retain(rows)
+      })
       let scroller: any
       const showProjects = (next: boolean) => {
         if (projects() === next) return
         refreshDirectoryAt = 0
         setProjects(next)
-        tree.refresh()
+        setExpanded("")
         if (scroller) scroller.scrollTop = 0
       }
       // The project a new session would go to right now (see currentProject).
       const target = createMemo(() => currentProject())
-      const historyLabel = () => {
-        if (projects()) return width() >= 18 ? "‹ Recent" : "Recent"
-        return width() >= 20 && tree().value?.[0]?.kind === "section" ? "Sessions" : "Recent"
+      const historyLabel = () => width() < 20 ? "Chats" : projects() ? "‹ Sessions" : "Sessions"
+      const renderRow = (row: Row) => {
+        if (row.kind === "section")
+          return (
+            <text fg={c.text()} attributes={1}>
+              {cut(row.label, width() - 2)}
+            </text>
+          )
+        if (row.kind === "report") return <ReportRow report={row.report} width={width} />
+        if (row.kind === "group") {
+          const active = () => pageDir() === row.dir
+          // Where ⌘N goes: this group's name is bright and bold.
+          const isTarget = () => target() === row.dir
+          // "+" at the right end starts a session in this project; the
+          // click lands on the row, so it checks the x position.
+          let groupEl: any
+          const plusAt = () => groupEl.x + groupEl.width - 1
+          return (
+            <box
+              ref={(el: any) => (groupEl = el)}
+              height={1}
+              flexDirection="row"
+              onMouseOver={() => setHovered("group:" + row.dir)}
+              onMouseOut={() => hovered() === "group:" + row.dir && setHovered("")}
+              onMouseDown={(e: any) => {
+                if (typeof e?.x === "number" && e.x >= plusAt() - 1) void newSession(row.dir)
+                else openProject(row.dir)
+              }}
+            >
+              <text
+                flexGrow={1}
+                wrapMode="none"
+                truncate
+                fg={active() || isTarget() ? c.text() : c.accent()}
+                attributes={active() || isTarget() ? 1 : 0}
+              >
+                {(active() ? "▸ " : "  ") + row.label}
+              </text>
+              <text flexShrink={0} fg={isHovered("group:" + row.dir) ? c.text() : c.faint()}>
+                +
+              </text>
+            </box>
+          )
+        }
+        const current = () => row.id === currentSession()
+        const needsInput = () => waiting().has(row.id)
+        const mark = () => {
+          if (needsInput()) return approvals().has(row.id) ? "? " : "! "
+          if (row.unread) return "◆ "
+          if (row.iterating) return "◷ "
+          if (row.busy) return "● "
+          return "  "
+        }
+        const fg = () => {
+          if (needsInput()) return c.attention()
+          if (row.unread) return c.accent()
+          if (row.busy || row.iterating) return c.busy()
+          return c.text()
+        }
+        const overRow = () => isHovered("tree:" + row.id)
+        const [overProject, setOverProject] = createSignal(false)
+        const bar = () => (current() ? "▌" : " ")
+        // opentui delivers the click to the row, not to the button
+        // inside it, so the row checks whether it landed on the button.
+        let actionEl: any
+        let projectEl: any
+        const project = basename(row.project) || row.project
+        // Reserve space for the row action so hover never shifts a title.
+        const title = createMemo(() => threadTitle(row.title ?? "New session", width() - 7))
+        const elapsed = createMemo(() => age(row.updated, now()))
+        const action = rowAction((id) => {
+          if (row.unread) void setReview(id, false, row.updated)
+          else void sessionAction(id, "delete", tree.refresh)
+        })
+        const onAction = (e: any) => overRow() && e.y === actionEl.y && e.x === actionEl.x
+        let weightEl: any
+        let moreEl: any
+        const hit = (e: any, el: any) => el && e.y === el.y && e.x >= el.x && e.x < el.x + el.width
+        const onProject = (e: any) => hit(e, projectEl)
+        const status = () => (needsInput() ? (approvals().has(row.id) ? "Approve" : "Input") : row.unread ? "Review" : "")
+        return (
+          <box
+            height={2}
+            paddingRight={1}
+            flexShrink={0}
+            flexDirection="column"
+            backgroundColor={current() ? c.selected() : overRow() ? c.hover() : undefined}
+            onMouseOver={(e: any) => {
+              setHovered("tree:" + row.id)
+              setOverProject(onProject(e))
+            }}
+            onMouseMove={(e: any) => setOverProject(onProject(e))}
+            onMouseOut={() => {
+              action.cancel()
+              setOverProject(false)
+              if (hovered() === "tree:" + row.id) setHovered("")
+            }}
+            onMouseDown={(e: any) => {
+              if (!row.id || e.button !== 0) return
+              if (hit(e, weightEl)) return toggleWeight(row.project)
+              if (hit(e, moreEl)) {
+                showProjects(false)
+                setExpanded(expanded() === row.project ? "" : row.project)
+                if (scroller) scroller.scrollTop = 0
+                return
+              }
+              if (onAction(e)) return action.press(row.id)
+              if (onProject(e)) return openProject(row.project)
+              ctx.ui.router.navigate({ type: "session", sessionID: row.id })
+            }}
+            onMouseUp={(e: any) => action.release(onAction(e) ? row.id : undefined, e)}
+          >
+            <box flexDirection="row" height={1} overflow="hidden">
+              <text width={1} flexShrink={0} fg={c.accent()}>
+                {bar()}
+              </text>
+              <text flexShrink={0} fg={fg()}>
+                {mark()}
+              </text>
+              <text flexGrow={1} fg={c.text()} attributes={current() || row.unread || needsInput() ? 1 : 0} wrapMode="none" truncate>
+                {title()}
+              </text>
+              <text ref={(el: any) => (actionEl = el)} width={1} flexShrink={0} selectable={false} fg={row.unread ? c.accent() : c.attention()}>
+                {overRow() ? (row.unread ? "✓" : "×") : " "}
+              </text>
+            </box>
+            <box flexDirection="row" height={1} overflow="hidden">
+              <text flexShrink={0} fg={c.accent()}>
+                {bar() + "  "}
+              </text>
+              <text
+                ref={(el: any) => (projectEl = el)}
+                wrapMode="none"
+                truncate
+                fg={overProject() ? c.accent() : c.faint()}
+                attributes={overProject() ? 8 : 0}
+              >
+                {project}
+              </text>
+              <box flexGrow={1} />
+              <Show when={status() && width() >= 27}>
+                <text flexShrink={0} fg={c.muted()}>
+                  {" " + status()}
+                </text>
+              </Show>
+              <Show when={!!row.more}>
+                <text ref={(el: any) => (moreEl = el)} flexShrink={0} fg={c.accent()}>
+                  {(expanded() === row.project ? " −" : " +") + row.more}
+                </text>
+              </Show>
+              <Show when={!!row.weight}>
+                <text ref={(el: any) => (weightEl = el)} flexShrink={0} fg={row.weight === 2 ? c.accent() : c.muted()}>
+                  {" " + row.weight + "×"}
+                </text>
+              </Show>
+              <text flexShrink={0} fg={c.faint()}>
+                {" " + elapsed()}
+              </text>
+            </box>
+          </box>
+        )
       }
       return (
         <box flexDirection="column" height={Math.max(2, props.height())}>
@@ -808,118 +982,20 @@ export default Plugin.define({
           <Show when={chain().error}>
             <text fg={c.attention()} onMouseUp={chooseReport}>Chain Reviewer unavailable</text>
           </Show>
-          <scrollbox ref={(el: any) => (scroller = el)} flexGrow={1}>
-          <For each={tree().value ?? []}>
-            {(row) => {
-              if (row.kind === "section") return <text fg={c.text()} attributes={1}>{cut(row.label, width() - 2)}</text>
-              if (row.kind === "report") return <ReportRow report={row.report} width={width} />
-              if (row.kind === "group") {
-                const active = () => pageDir() === row.dir
-                // Where ⌘N goes: this group's name is bright and bold.
-                const isTarget = () => target() === row.dir
-                // "+" at the right end starts a session in this project; the
-                // click lands on the row, so it checks the x position.
-                let groupEl: any
-                const plusAt = () => groupEl.x + groupEl.width - 1
-                return (
-                  <box
-                    ref={(el: any) => (groupEl = el)}
-                    height={1}
-                    flexDirection="row"
-                    onMouseOver={() => setHovered("group:" + row.dir)}
-                    onMouseOut={() => hovered() === "group:" + row.dir && setHovered("")}
-                    onMouseDown={(e: any) => {
-                      if (typeof e?.x === "number" && e.x >= plusAt() - 1) void newSession(row.dir)
-                      else openProject(row.dir)
-                    }}
-                  >
-                    <text flexGrow={1} wrapMode="none" truncate fg={active() || isTarget() ? c.text() : c.accent()} attributes={active() || isTarget() ? 1 : 0}>
-                      {(active() ? "▸ " : "  ") + row.label}
-                    </text>
-                    <text flexShrink={0} fg={isHovered("group:" + row.dir) ? c.text() : c.faint()}>+</text>
-                  </box>
-                )
-              }
-              const indent = "  ".repeat(row.depth)
-              const current = () => row.id === currentSession()
-              const needsInput = () => waiting().has(row.id)
-              const mark = () => {
-                if (needsInput()) return "! "
-                if (row.unread) return "◆ "
-                if (row.iterating) return "◷ "
-                if (row.busy) return "● "
-                return row.depth ? "└ " : "  "
-              }
-              const fg = () => {
-                if (needsInput()) return c.attention()
-                if (row.unread) return c.accent()
-                if (row.busy || row.iterating) return c.busy()
-                return c.text()
-              }
-              const overRow = () => isHovered("tree:" + row.id)
-              const [overProject, setOverProject] = createSignal(false)
-              const bar = () => current() ? "▌" : " "
-              // opentui delivers the click to the row, not to the button
-              // inside it, so the row checks whether it landed on the button.
-              let actionEl: any
-              let projectEl: any
-              const project = basename(row.project) || row.project
-              // Reserve space for the row action so hover never shifts a title.
-              const title = createMemo(() => threadTitle(row.title, width() - 7 - indent.length))
-              const elapsed = createMemo(() => age(row.updated, now()))
-              const action = rowAction((id) => {
-                if (row.unread) void setReview(id, false, row.updated)
-                else void sessionAction(id, "delete", tree.refresh)
-              })
-              const onAction = (e: any) => overRow() && e.y === actionEl.y && e.x === actionEl.x
-              const onProject = (e: any) => e.y === projectEl.y && e.x >= projectEl.x && e.x < projectEl.x + projectEl.width
-              return (
-                <box
-                  height={2}
-                  paddingRight={1}
-                  flexShrink={0}
-                  flexDirection="column"
-                  backgroundColor={current() ? c.selected() : overRow() ? c.hover() : undefined}
-                  onMouseOver={(e: any) => {
-                    setHovered("tree:" + row.id)
-                    setOverProject(onProject(e))
-                  }}
-                  onMouseMove={(e: any) => setOverProject(onProject(e))}
-                  onMouseOut={() => {
-                    action.cancel()
-                    setOverProject(false)
-                    if (hovered() === "tree:" + row.id) setHovered("")
-                  }}
-                  onMouseDown={(e: any) => {
-                    if (!row.id || e.button !== 0) return
-                    if (onAction(e)) return action.press(row.id)
-                    if (onProject(e)) return openProject(row.project)
-                    ctx.ui.router.navigate({ type: "session", sessionID: row.id })
-                  }}
-                  onMouseUp={(e: any) => action.release(onAction(e) ? row.id : undefined, e)}
-                >
-                  <box flexDirection="row" height={1} overflow="hidden">
-                    <text width={1} flexShrink={0} fg={c.accent()}>{bar()}</text>
-                    <text flexShrink={0} fg={fg()}>{indent + mark()}</text>
-                    <text flexGrow={1} fg={fg()} attributes={current() ? 1 : 0} wrapMode="none" truncate>
-                      {title()}
-                    </text>
-                    <text ref={(el: any) => (actionEl = el)} width={1} flexShrink={0} selectable={false} fg={row.unread ? c.accent() : c.attention()}>
-                      {overRow() ? (row.unread ? "✓" : "×") : " "}
-                    </text>
-                  </box>
-                  <box flexDirection="row" height={1} overflow="hidden">
-                    <text flexShrink={0} fg={c.accent()}>{bar() + indent + "    "}</text>
-                    <text ref={(el: any) => (projectEl = el)} wrapMode="none" truncate fg={overProject() ? c.accent() : c.muted()} attributes={overProject() ? 8 : 0}>
-                      {project}
-                    </text>
-                    <box flexGrow={1} />
-                    <text flexShrink={0} fg={c.faint()}>{" " + elapsed()}</text>
-                  </box>
-                </box>
-              )
-            }}
-          </For>
+          <Show when={data().count > 0}>
+            <box height={1} flexShrink={0} flexDirection="row" justifyContent="space-between">
+              <text fg={c.muted()}>{`${width() < 23 ? "Needs" : "Needs you"} · ${data().count}`}</text>
+              <Show when={visible().pages > 1}>
+                <text fg={c.accent()} onMouseDown={() => {
+                  setExpanded("")
+                  setPage((visible().page + 1) % visible().pages)
+                }}>{`+${visible().hidden} ›`}</text>
+              </Show>
+            </box>
+            <For each={slots()}>{renderRow}</For>
+          </Show>
+          <scrollbox ref={(el: any) => (scroller = el)} flexGrow={1} minHeight={0}>
+            <For each={list()}>{renderRow}</For>
           </scrollbox>
         </box>
       )
@@ -1004,7 +1080,7 @@ export default Plugin.define({
         const height = () => Math.max(1, (ctx.renderer?.height ?? 40) - 1)
         return (
           <box position="absolute" left={0} top={0} width={1} height={1} ref={(el: any) => { anchor = el; setTimeout(measure, 0) }}>
-            <Show when={currentSession() && header()}>
+            <Show when={currentSession() ? header() : undefined}>
               {(bar) => (
                 <box position="absolute" left={bar().left} top={bar().top} height={1} width={bar().width}>
                   <SessionHeader id={currentSession()!} width={bar().width} />
@@ -1023,9 +1099,9 @@ export default Plugin.define({
                 paddingLeft={1}
                 flexDirection="column"
               >
-                <SessionTree width={width} height={() => height() - (height() >= 24 ? FROG_HEIGHT : 0)} />
+                <SessionTree width={width} height={() => height() - (height() >= LIZARD_MIN_HEIGHT ? FROG_HEIGHT : 0)} />
                 <box flexGrow={1} />
-                <Show when={height() >= 24}>
+                <Show when={height() >= LIZARD_MIN_HEIGHT}>
                   <Lizard bg={c.bg} />
                 </Show>
               </box>
@@ -1168,9 +1244,9 @@ export default Plugin.define({
         return (
           <box flexDirection="row" width={screenW()} height={screenH()}>
             <box width={leftW()} height={screenH()} backgroundColor={c.bg()} paddingLeft={1} flexDirection="column">
-              <SessionTree width={leftW} height={() => screenH() - (screenH() >= 24 ? FROG_HEIGHT : 0)} />
+              <SessionTree width={leftW} height={() => screenH() - (screenH() >= LIZARD_MIN_HEIGHT ? FROG_HEIGHT : 0)} />
               <box flexGrow={1} />
-              <Show when={screenH() >= 24}>
+              <Show when={screenH() >= LIZARD_MIN_HEIGHT}>
                 <Lizard bg={c.bg} />
               </Show>
             </box>
