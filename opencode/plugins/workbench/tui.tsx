@@ -1410,7 +1410,6 @@ export default Plugin.define({
             </Show>
             <text> </text>
             <text fg={c.text()} attributes={1}>Account limits</text>
-            <text fg={c.faint()}>{"             \u{f0996}        \uf46a"}</text>
             {limitRows("Codex", codex)}
             {limitRows("Claude", () => claude()?.meters ?? [])}
             <Show when={claude() && live(claude()?.meters).length}>
