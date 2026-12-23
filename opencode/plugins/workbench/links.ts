@@ -13,7 +13,11 @@ export const LINEAR_WORKSPACE = "trendinc"
 export const LINEAR_TEAMS = ["FP", "TRU", "BE", "TRE"]
 
 export type Remote = { kind: "gitlab" | "github"; host: string; path: string; web: string }
-export type Review = { kind: "mr" | "pr"; number: number; url: string; state?: string; draft?: boolean; title?: string }
+export type Review = {
+  kind: "mr" | "pr"; number: number; url: string; state?: string; draft?: boolean; title?: string
+  sourceRef?: string
+  targetRef?: string
+}
 export type GitInfo = { branch: string; remote?: Remote; reviews: Review[] }
 
 function run(cmd: string, args: string[], cwd: string, timeout = 8000): Promise<string> {
@@ -44,7 +48,13 @@ export function reviewUrl(r: Remote, number: number): string {
 const DEFAULT_BRANCHES = new Set(["main", "master", "develop", "dev", "trunk"])
 
 function gitlabReview(mr: any): Review {
-  return { kind: "mr", number: mr.iid, url: mr.web_url, state: mr.state, draft: Boolean(mr.draft), title: mr.title }
+  // Branch names alone can collide across forks.
+  const ref = (project: number, branch: string) => project && branch ? `${project}:${branch}` : undefined
+  return {
+    kind: "mr", number: mr.iid, url: mr.web_url, state: mr.state, draft: Boolean(mr.draft), title: mr.title,
+    sourceRef: ref(mr.source_project_id, mr.source_branch),
+    targetRef: ref(mr.target_project_id, mr.target_branch),
+  }
 }
 
 async function findReviews(dir: string, remote: Remote, branch: string): Promise<Review[]> {
@@ -141,7 +151,7 @@ export function reviewNumber(remote: Remote | undefined, ...texts: Array<string 
   return undefined
 }
 
-// Keep stack order as written. A Markdown label such as [!42] may point at
+// Collect in mention order. A Markdown label such as [!42] may point at
 // another project, so use its destination rather than interpreting it locally.
 export function reviewNumbers(remote: Remote, texts: string[]): number[] {
   const numbers = new Set<number>()
@@ -160,6 +170,40 @@ export function reviewNumbers(remote: Remote, texts: string[]): number[] {
   return [...numbers]
 }
 
+// Group stacks by first mention, with the MR to merge first at the top.
+// Reused source branches are ambiguous, so only follow unique matches.
+function stackOrder(rows: Review[]): Review[] {
+  const sources = Map.groupBy(rows, r => r.sourceRef)
+  const parent = new Map<Review, Review>()
+  for (const row of rows) {
+    const matches = row.targetRef && sources.get(row.targetRef)
+    if (matches && matches.length === 1) parent.set(row, matches[0])
+  }
+  if (!parent.size) return rows
+  const stacks: Review[][] = []
+  const placed = new Map<Review, Review[]>()
+  for (const row of rows) {
+    const path = new Set<Review>()
+    let base = row
+    while (!placed.has(base) && parent.has(base)) {
+      if (path.has(base)) return rows
+      path.add(base)
+      base = parent.get(base)!
+    }
+    let stack = placed.get(base)
+    if (!stack) {
+      stack = [base]
+      stacks.push(stack)
+      placed.set(base, stack)
+    }
+    for (const child of [...path].reverse()) {
+      stack.push(child)
+      placed.set(child, stack)
+    }
+  }
+  return stacks.flat()
+}
+
 export async function sessionReviews(dir: string, git: GitInfo, texts: string[]): Promise<Review[]> {
   const { remote, reviews } = git
   if (!remote) return reviews
@@ -172,7 +216,7 @@ export async function sessionReviews(dir: string, git: GitInfo, texts: string[])
     for (const row of rows) known.set(row.number, row)
   }
   const order = new Set([...named, ...reviews.map(r => r.number)])
-  return Array.from(order, n => known.get(n)).filter((r): r is Review => !!r)
+  return stackOrder(Array.from(order, n => known.get(n)).filter((r): r is Review => !!r))
 }
 
 export function openUrl(url: string) {
