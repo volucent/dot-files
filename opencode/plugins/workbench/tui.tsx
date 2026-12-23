@@ -1351,7 +1351,7 @@ export default Plugin.define({
         const here = poll(() => sessionLocation(input.sessionID))
         return (
           <box flexDirection="column" ref={(el: any) => { self = el; setTimeout(() => hideTitle(el), 0) }}>
-            <Show when={L().ticket || L().reviews?.length || showBranch() || L().remote}>
+            <Show when={here().value || L().ticket || L().reviews?.length || showBranch() || L().remote}>
               <text fg={c.text()} attributes={1}>
                 Session
               </text>
@@ -1364,8 +1364,20 @@ export default Plugin.define({
               <Show when={showBranch()}>
                 <LinkLine label="Branch" text={showBranch()! + " ↗"} onClick={() => openUrl(branchUrl(L().remote!, showBranch()!))} />
               </Show>
-              <Show when={!L().reviews?.length && !showBranch() && L().remote}>
-                <LinkLine label="Repo" text={L().remote!.path.split("/").pop() + " ↗"} onClick={() => openUrl(L().remote!.web)} />
+              <Show when={here().value}>
+                {(location) => (
+                  <>
+                    <box flexDirection="row" height={1}>
+                      <LinkLine label="Repo" text={cut(basename(location().project), PANEL_TEXT - (L().remote ? 5 : 3))} onClick={() => openFolder(location().project)} />
+                      <Show when={L().remote}>
+                        {(remote) => <text fg={c.accent()} onMouseUp={() => openUrl(remote().web)}>{" ↗"}</text>}
+                      </Show>
+                    </box>
+                    <Show when={location().directory !== location().project}>
+                      <LinkLine label="Worktree" text={basename(location().directory)} onClick={() => openFolder(location().directory)} />
+                    </Show>
+                  </>
+                )}
               </Show>
               <text> </text>
             </Show>
@@ -1374,18 +1386,6 @@ export default Plugin.define({
               <text fg={overSubs() && count().value ? c.accent() : c.text()} attributes={1}>{`Subagents (${count().value ?? "—"})`}</text>
             </box>
             <text> </text>
-            <Show when={here().value}>
-              {(location) => (
-                <box flexDirection="column">
-                  <text fg={c.text()} attributes={1}>Workspace</text>
-                  <LinkLine label="Repo" text={basename(location().project)} onClick={() => openFolder(location().project)} />
-                  <Show when={location().directory !== location().project}>
-                    <LinkLine label="Worktree" text={basename(location().directory)} onClick={() => openFolder(location().directory)} />
-                  </Show>
-                  <text> </text>
-                </box>
-              )}
-            </Show>
             <text fg={c.text()} attributes={1}>
               Usage
             </text>
