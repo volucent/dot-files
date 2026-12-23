@@ -1353,7 +1353,7 @@ export default Plugin.define({
           <box flexDirection="column" ref={(el: any) => { self = el; setTimeout(() => hideTitle(el), 0) }}>
             <Show when={here().value || L().ticket || L().reviews?.length || showBranch() || L().remote}>
               <text fg={c.text()} attributes={1}>
-                {"\u{f0cbd}  Session"}
+                Session
               </text>
               <Show when={L().ticket}>
                 <LinkLine label="Linear" text={L().ticket + " ↗"} onClick={() => openUrl(linearUrl(L().ticket!))} />
@@ -1387,7 +1387,7 @@ export default Plugin.define({
             </box>
             <text> </text>
             <text fg={c.text()} attributes={1}>
-              {"\uf469  Usage"}
+              Usage
             </text>
             <Show when={stats().error}>
               <text fg={c.attention()}>{"db: " + stats().error}</text>
