@@ -703,12 +703,12 @@ export default Plugin.define({
         >
           <box height={1} flexDirection="row">
             <text flexGrow={1} fg={c.accent()} wrapMode="none" truncate>
-              {" ◆ " + reportTitle(report)}
+              {"◆ " + reportTitle(report)}
             </text>
             <text ref={(el: any) => (button = el)} width={1} flexShrink={0} fg={c.accent()} selectable={false}>{over() ? "✓" : " "}</text>
           </box>
           <box height={1} flexDirection="row">
-            <text flexGrow={1} fg={c.muted()} wrapMode="none" truncate>{"     " + report.project}</text>
+            <text flexGrow={1} fg={c.muted()} wrapMode="none" truncate>{report.project}</text>
             <Show when={props.width() >= 30}>
               <text flexShrink={0} fg={c.faint()}>{" " + report.revision.slice(0, 8)}</text>
             </Show>
@@ -850,7 +850,7 @@ export default Plugin.define({
                 fg={active() || isTarget() ? c.text() : c.accent()}
                 attributes={active() || isTarget() ? 1 : 0}
               >
-                {(active() ? "▸ " : "  ") + row.label}
+                {(active() ? "▸ " : "") + row.label}
               </text>
               <text flexShrink={0} fg={isHovered("group:" + row.dir) ? c.text() : c.faint()}>
                 +
@@ -865,7 +865,7 @@ export default Plugin.define({
           if (row.unread) return "◆ "
           if (row.iterating) return "◷ "
           if (row.busy) return "● "
-          return "  "
+          return ""
         }
         const fg = () => {
           if (needsInput()) return c.attention()
@@ -875,14 +875,13 @@ export default Plugin.define({
         }
         const overRow = () => isHovered("tree:" + row.id)
         const [overProject, setOverProject] = createSignal(false)
-        const bar = () => (current() ? "▌" : " ")
         // opentui delivers the click to the row, not to the button
         // inside it, so the row checks whether it landed on the button.
         let actionEl: any
         let projectEl: any
         const project = basename(row.project) || row.project
         // Reserve space for the row action so hover never shifts a title.
-        const title = createMemo(() => threadTitle(row.title ?? "New session", width() - 7))
+        const title = createMemo(() => threadTitle(row.title ?? "New session", width() - 3 - Bun.stringWidth(mark())))
         const elapsed = createMemo(() => age(row.updated, now()))
         const action = rowAction((id) => {
           if (row.unread) void setReview(id, false, row.updated)
@@ -927,23 +926,17 @@ export default Plugin.define({
             onMouseUp={(e: any) => action.release(onAction(e) ? row.id : undefined, e)}
           >
             <box flexDirection="row" height={1} overflow="hidden">
-              <text width={1} flexShrink={0} fg={c.accent()}>
-                {bar()}
-              </text>
-              <text flexShrink={0} fg={fg()}>
-                {mark()}
-              </text>
+              <Show when={mark()}>
+                <text flexShrink={0} fg={fg()}>{mark()}</text>
+              </Show>
               <text flexGrow={1} fg={c.text()} attributes={current() || row.unread || needsInput() ? 1 : 0} wrapMode="none" truncate>
                 {title()}
               </text>
-              <text ref={(el: any) => (actionEl = el)} width={1} flexShrink={0} selectable={false} fg={row.unread ? c.accent() : c.attention()}>
-                {overRow() ? (row.unread ? "✓" : "×") : " "}
+              <text ref={(el: any) => (actionEl = el)} width={1} flexShrink={0} selectable={false} fg={overRow() && !row.unread ? c.attention() : c.accent()}>
+                {overRow() ? (row.unread ? "✓" : "×") : current() ? "▐" : " "}
               </text>
             </box>
             <box flexDirection="row" height={1} overflow="hidden">
-              <text flexShrink={0} fg={c.accent()}>
-                {bar() + "  "}
-              </text>
               <text
                 ref={(el: any) => (projectEl = el)}
                 wrapMode="none"
@@ -972,6 +965,7 @@ export default Plugin.define({
               <text flexShrink={0} fg={c.faint()}>
                 {" " + elapsed()}
               </text>
+              <text width={1} flexShrink={0} fg={c.accent()}>{current() ? "▐" : " "}</text>
             </box>
           </box>
         )
@@ -1099,7 +1093,6 @@ export default Plugin.define({
                 height={height()}
                 backgroundColor={c.bg()}
                 zIndex={50}
-                paddingLeft={1}
                 flexDirection="column"
               >
                 <SessionTree width={width} height={() => height() - (height() >= LIZARD_MIN_HEIGHT ? FROG_HEIGHT : 0)} />
@@ -1246,7 +1239,7 @@ export default Plugin.define({
           (s.workers ? `● ${s.workers}` : s.children ? `${s.children} sub` : "").padStart(7) + "  " + ago(s.updated, minute() * 60_000).padStart(8)
         return (
           <box flexDirection="row" width={screenW()} height={screenH()}>
-            <box width={leftW()} height={screenH()} backgroundColor={c.bg()} paddingLeft={1} flexDirection="column">
+            <box width={leftW()} height={screenH()} backgroundColor={c.bg()} flexDirection="column">
               <SessionTree width={leftW} height={() => screenH() - (screenH() >= LIZARD_MIN_HEIGHT ? FROG_HEIGHT : 0)} />
               <box flexGrow={1} />
               <Show when={screenH() >= LIZARD_MIN_HEIGHT}>
