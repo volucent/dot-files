@@ -1329,7 +1329,7 @@ export default Plugin.define({
           tokenLine(u.cost > 0 ? `${label}  $${u.cost.toFixed(2)}` : label, u.input + u.output)
         const sessionDetail = (u: Usage) => {
           const metrics = [`↑ ${fmt(u.input)}`, `↓ ${fmt(u.output)}`, `↻ ${fmt(u.cacheRead)}`]
-          const line = "  " + metrics.join("  ")
+          const line = metrics.join("  ")
           return line.length <= PANEL_TEXT ? line : metrics.join(" ")
         }
         const count = poll(() => subagentCount(root()), 2000)
@@ -1413,7 +1413,7 @@ export default Plugin.define({
                   <text> </text>
                   <text fg={c.muted()}>{totalLine("Today", s().today)}</text>
                   <For each={s().models}>
-                    {(m) => <text fg={c.faint()}>{tokenLine("  " + usageLabel(m.model), m.tokens)}</text>}
+                    {(m) => <text fg={c.faint()}>{tokenLine(usageLabel(m.model), m.tokens)}</text>}
                   </For>
                   <text> </text>
                   <text fg={c.muted()}>{totalLine("7 days", s().week)}</text>
