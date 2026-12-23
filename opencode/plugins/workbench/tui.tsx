@@ -214,8 +214,16 @@ function poll<T>(read: () => T, ms = REFRESH_MS): (() => { value?: T; error?: st
   return Object.assign(state, { refresh: () => setState(run()) })
 }
 
+const sectionIcons = {
+  "Needs you": "\u{f0cbc}",
+  Working: "\u{f0996}",
+  Recent: "\uf1da",
+  "MR reviews": "\uf407",
+  More: "…",
+}
+type Section = { label: keyof typeof sectionIcons; detail?: number | string }
 type Row =
-  | { kind: "section"; label: string }
+  | ({ kind: "section" } & Section)
   | { kind: "group"; label: string; dir: string }
   | { kind: "report"; report: ChainReview }
   | (SessionRow & { kind: "session"; more?: number; weight?: number })
@@ -776,19 +784,19 @@ export default Plugin.define({
       const list = createMemo(() => {
         if (projects()) return retain(directory())
         const rows: Row[] = []
-        const add = (label: string, items: SessionRow[]) => {
+        const add = (label: Section["label"], items: SessionRow[], detail?: Section["detail"]) => {
           if (!items.length) return
-          rows.push({ kind: "section", label })
+          rows.push({ kind: "section", label, detail })
           for (const s of items) rows.push({ ...s, kind: "session" })
         }
         const { working, recent, queues } = data()
         if (expanded()) {
           const shown = new Set(visible().slots.map(({ session }) => session.id))
-          add(`More · ${basename(expanded())}`, (queues.get(expanded()) ?? []).filter((s) => !shown.has(s.id)))
+          add("More", (queues.get(expanded()) ?? []).filter((s) => !shown.has(s.id)), basename(expanded()))
         }
-        add(`Working · ${working.length}`, working)
+        add("Working", working, working.length)
         if (outstanding().length) {
-          rows.push({ kind: "section", label: `MR reviews · ${outstanding().length}` })
+          rows.push({ kind: "section", label: "MR reviews", detail: outstanding().length })
           for (const report of outstanding()) rows.push({ kind: "report", report })
         }
         add("Recent", recent)
@@ -804,9 +812,19 @@ export default Plugin.define({
       }
       // The project a new session would go to right now (see currentProject).
       const target = createMemo(() => currentProject())
+      const SectionHeading = (props: Section) => {
+        const [over, setOver] = createSignal(false)
+        const color = () => props.label === "Needs you" ? c.attention() : props.label === "Working" ? c.busy() : c.muted()
+        return (
+          <text fg={color()} attributes={1} wrapMode="none" truncate
+            onMouseOver={() => setOver(true)} onMouseOut={() => setOver(false)}>
+            {(over() ? props.label : sectionIcons[props.label]) + (props.detail == null ? "" : `  ${props.detail}`)}
+          </text>
+        )
+      }
       const attentionHeading = () => (
         <box height={1} flexShrink={projects() ? 0 : 1} flexDirection="row" columnGap={1}>
-          <text fg={c.muted()} wrapMode="none" truncate>{`${width() < 32 ? "Needs" : "Needs you"} · ${data().count}`}</text>
+          <SectionHeading label="Needs you" detail={data().count} />
           <Show when={visible().pages > 1}>
             <text fg={c.accent()} flexShrink={0} onMouseDown={() => {
               setExpanded("")
@@ -816,12 +834,7 @@ export default Plugin.define({
         </box>
       )
       const renderRow = (row: Row) => {
-        if (row.kind === "section")
-          return (
-            <text fg={c.text()} attributes={1}>
-              {cut(row.label, width() - 2)}
-            </text>
-          )
+        if (row.kind === "section") return <SectionHeading label={row.label} detail={row.detail} />
         if (row.kind === "report") return <ReportRow report={row.report} width={width} />
         if (row.kind === "group") {
           const active = () => pageDir() === row.dir
