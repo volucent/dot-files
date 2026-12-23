@@ -804,7 +804,17 @@ export default Plugin.define({
       }
       // The project a new session would go to right now (see currentProject).
       const target = createMemo(() => currentProject())
-      const historyLabel = () => width() < 20 ? "Chats" : projects() ? "‹ Sessions" : "Sessions"
+      const attentionHeading = () => (
+        <box height={1} flexShrink={projects() ? 0 : 1} flexDirection="row" columnGap={1}>
+          <text fg={c.muted()} wrapMode="none" truncate>{`${width() < 32 ? "Needs" : "Needs you"} · ${data().count}`}</text>
+          <Show when={visible().pages > 1}>
+            <text fg={c.accent()} flexShrink={0} onMouseDown={() => {
+              setExpanded("")
+              setPage((visible().page + 1) % visible().pages)
+            }}>{`+${visible().hidden} ›`}</text>
+          </Show>
+        </box>
+      )
       const renderRow = (row: Row) => {
         if (row.kind === "section")
           return (
@@ -968,12 +978,13 @@ export default Plugin.define({
       }
       return (
         <box flexDirection="column" height={Math.max(2, props.height())}>
-          <box flexDirection="row" height={1} justifyContent="space-between">
-            <text fg={projects() ? c.accent() : c.text()} attributes={projects() ? 0 : 1} onMouseDown={() => showProjects(false)}>
-              {historyLabel()}
-            </text>
-            <text fg={projects() ? c.text() : c.accent()} attributes={projects() ? 1 : 0} onMouseDown={() => showProjects(true)}>
-              {!projects() && width() >= 18 ? "Projects ›" : "Projects"}
+          <box flexDirection="row" height={1} flexShrink={0} columnGap={1}>
+            <Show when={projects()} fallback={<Show when={data().count > 0}>{attentionHeading()}</Show>}>
+              <text fg={c.accent()} onMouseDown={() => showProjects(false)}>‹ Back</text>
+            </Show>
+            <box flexGrow={1} />
+            <text flexShrink={0} fg={projects() ? c.text() : c.accent()} attributes={projects() ? 1 : 0} onMouseDown={() => showProjects(true)}>
+              {projects() ? "Projects" : width() < 25 ? " ›" : "Projects ›"}
             </text>
           </box>
           <Show when={tree().error || reviews().error}>
@@ -983,15 +994,7 @@ export default Plugin.define({
             <text fg={c.attention()} onMouseUp={chooseReport}>Chain Reviewer unavailable</text>
           </Show>
           <Show when={data().count > 0}>
-            <box height={1} flexShrink={0} flexDirection="row" justifyContent="space-between">
-              <text fg={c.muted()}>{`${width() < 23 ? "Needs" : "Needs you"} · ${data().count}`}</text>
-              <Show when={visible().pages > 1}>
-                <text fg={c.accent()} onMouseDown={() => {
-                  setExpanded("")
-                  setPage((visible().page + 1) % visible().pages)
-                }}>{`+${visible().hidden} ›`}</text>
-              </Show>
-            </box>
+            <Show when={projects()}>{attentionHeading()}</Show>
             <For each={slots()}>{renderRow}</For>
           </Show>
           <scrollbox ref={(el: any) => (scroller = el)} flexGrow={1} minHeight={0}>
