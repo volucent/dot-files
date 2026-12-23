@@ -404,17 +404,33 @@ export function lastProject(): string | undefined {
 export function sessionTexts(id: string): { title: string; messages: string[] } {
   const db = open()
   const title = (db.query(`select title from session_v2 where id = ?1`).get(id) as { title?: string } | null)?.title ?? ""
-  const rows = db
-    .query(
-      `select substr(json_extract(data, '$.text'), 1, 4000) as text from (
-         select data, seq as at from session_message where session_id = ?1 and type = 'user' order by seq limit 3)
-       union all
-       select substr(json_extract(p.data, '$.text'), 1, 4000) from part p join message m on m.id = p.message_id
-         where p.session_id = ?1 and p.data like '{"type":"text"%' and json_extract(m.data, '$.role') = 'user'
-         and coalesce(json_extract(p.data, '$.synthetic'), 0) = 0`,
-    )
-    .all(id) as Array<{ text: string | null }>
+  let rows = db.query(`
+    select substr(json_extract(data, '$.text'), 1, 4000) as text
+    from session_message where session_id = ?1 and type = 'user' order by seq limit 3
+  `).all(id) as Array<{ text: string | null }>
+  if (!rows.length && db.query("select count(*) from sqlite_master where name in ('part','message') having count(*) = 2").get()) {
+    rows = db.query(`
+      select substr(json_extract(p.data, '$.text'), 1, 4000) as text from part p join message m on m.id = p.message_id
+      where p.session_id = ?1 and p.data like '{"type":"text"%' and json_extract(m.data, '$.role') = 'user'
+        and coalesce(json_extract(p.data, '$.synthetic'), 0) = 0 limit 4
+    `).all(id) as Array<{ text: string | null }>
+  }
   return { title, messages: rows.map((r) => r.text ?? "").filter(Boolean).slice(0, 4) }
+}
+
+// Stacks often appear in a later reply. Read visible conversation text only,
+// excluding tool output, reasoning and injected context.
+export function reviewTexts(id: string): string[] {
+  const rows = open().query(`
+    select json_extract(data, '$.text') as text, seq, 0 as ordinal
+    from session_message where session_id = ?1 and type = 'user'
+    union all
+    select json_extract(p.data, '$.text'), m.seq, p.ordinal
+    from session_part p join session_message m on m.id = p.message_id
+    where p.session_id = ?1 and p.type = 'text' and m.type = 'assistant'
+    order by 2, 3
+  `).all(id) as { text: string | null }[]
+  return rows.flatMap(({ text }) => text && /[!#]|\/merge_requests\/|\/pull\//.test(text) ? [text] : [])
 }
 
 export type Subagent = {
