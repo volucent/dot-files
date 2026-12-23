@@ -195,13 +195,13 @@ const USAGE_COLUMNS = `${TOTAL_COLUMNS},
   coalesce(sum(json_extract(data, '$.tokens.cache.write')), 0) as cacheWrite,
   count(*) as messages`
 
-// Global totals only need the fields displayed on the Today and 7 days lines.
+// Global totals for today.
 type Totals = Pick<Usage, "input" | "output" | "cost" | "sessions">
 function usageSince(sinceMs: number) {
   return open()
-    .query(`select ${TOTAL_COLUMNS}, min(time_created) as oldest
+    .query(`select ${TOTAL_COLUMNS}
             from session_message where type = 'assistant' and time_created >= ?1`)
-    .get(sinceMs) as Totals & { oldest: number | null }
+    .get(sinceMs) as Totals
 }
 
 // Usage of a session and all of its descendants.
@@ -274,18 +274,16 @@ export function latestClaudeLimits() {
   return row ? { at: row.at, windows: JSON.parse(row.windows) } : undefined
 }
 
-// The sidebar remounts when switching threads. Share global totals across those
-// mounts, but expire them at midnight or when a message leaves the rolling week.
+// Share daily totals across sidebar remounts and expire them at midnight.
 export function usageReader(refreshMs: number, history?: History) {
   const load = (day: number, now: number, version: string) => ({
-    day, now, version, today: usageSince(day), week: usageSince(now - WEEK), models: modelsSince(day, history),
+    day, now, version, today: usageSince(day), models: modelsSince(day, history),
   })
   let last: ReturnType<typeof load> | undefined
   return (day: number) => {
     const now = Date.now()
     const version = `${dataVersion()}:${history?.version()}`
     if (!last || day !== last.day || now < last.now ||
-        (last.week.oldest !== null && last.week.oldest < now - WEEK) ||
         (version !== last.version && now - last.now >= refreshMs)) {
       last = load(day, now, version)
     }
