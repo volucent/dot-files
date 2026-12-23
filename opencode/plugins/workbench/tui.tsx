@@ -1242,13 +1242,17 @@ export default Plugin.define({
 
     // ---- Right panel: links, worktree, usage ----------------------------------
     type Links = { root: string; ticket?: string; reviews?: Review[]; branch?: string; remote?: Remote }
-    // Clickable line: label, text, and "↗"; brighter on hover.
+    // Ghostty bundles the Git icons. Use a striped circle for Linear so the
+    // sidebar doesn't require installing a separate brand font.
+    const linkIcons: Record<string, string> = { Linear: "◍", MR: "\uf407", PR: "\uf407", Branch: "\uf418" }
     const LinkLine = (props: { label: string; text: string; onClick: () => void; fg?: string }) => {
       const [hover, setHover] = createSignal(false)
+      const icon = () => linkIcons[props.label]
+      const width = () => icon() ? 3 : 7
       return (
         <box flexDirection="row" height={1} onMouseOver={() => setHover(true)} onMouseOut={() => setHover(false)} onMouseUp={() => props.onClick()}>
-          <text fg={c.faint()}>{props.label.padEnd(7)}</text>
-          <text fg={hover() ? c.text() : props.fg ?? c.muted()}>{cut(props.text, PANEL_TEXT - 7)}</text>
+          <text width={width()} flexShrink={0} fg={c.faint()}>{icon() ?? props.label}</text>
+          <text fg={hover() ? c.text() : props.fg ?? c.muted()}>{cut(props.text, PANEL_TEXT - width())}</text>
         </box>
       )
     }
