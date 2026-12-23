@@ -7,11 +7,11 @@ allowed-tools: Bash
 
 # Check Graylog
 
-Connect directly to https://graylog.jointrue.com/ for the UI and use `/api` for REST requests. No VPN or port-forward is needed.
+Read the Graylog UI base URL from `pass fp/graylog/url` and append `/api` for REST requests. No VPN or port-forward is needed.
 
-The API token lives in `pass graylog/api-token` (GPG passphrase is cached in macOS Keychain, so reads are non-interactive).
+The API token lives in `pass fp/graylog/token` (GPG passphrase is cached in macOS Keychain, so reads are non-interactive).
 
-**Never print the token.** Always consume it via command substitution so it stays out of the transcript. Don't run bare `pass graylog/api-token` or echo it.
+**Never print the token.** Always consume it via command substitution so it stays out of the transcript. Don't run bare `pass fp/graylog/token` or echo it.
 
 ## Manual Finance production check
 
@@ -24,8 +24,9 @@ For a production error sweep or anomaly check, run `python3 ~/.agents/skills/che
 ## Step 1: Check connectivity
 
 ```bash
-GL_URL=https://graylog.jointrue.com
-GL_AUTH="$(pass graylog/api-token):token"
+GL_URL="$(pass fp/graylog/url)" || exit 1
+GL_URL="${GL_URL%/}"
+GL_AUTH="$(pass fp/graylog/token):token" || exit 1
 curl -sS -m 15 -u "$GL_AUTH" -H 'Accept: application/json' -w '\nhttp=%{http_code}\n' "$GL_URL/api/system"
 ```
 
@@ -33,15 +34,16 @@ Shell state does not persist between Bash calls, so set `GL_URL` / `GL_AUTH` in 
 
 - Connection failure or timeout → report the curl error and check whether the public URL is reachable.
 - `pass` error "not in the password store" → tell the user the entry is missing; don't guess values.
-- 401 with the stored token → ask the user to create a new token at https://graylog.jointrue.com/ (profile → Edit tokens) and save it with `pass insert -f graylog/api-token`.
+- 401 with the stored token → ask the user to create a new token in the Graylog UI (profile → Edit tokens) and save it with `pass insert -f fp/graylog/token`.
 
 ## Step 2: Search
 
 Relative search (last N seconds). Use the user's query, or `$ARGUMENTS` if given; default to `*`:
 
 ```bash
-GL_URL=https://graylog.jointrue.com
-GL_AUTH="$(pass graylog/api-token):token"
+GL_URL="$(pass fp/graylog/url)" || exit 1
+GL_URL="${GL_URL%/}"
+GL_AUTH="$(pass fp/graylog/token):token" || exit 1
 curl -sS -u "$GL_AUTH" -H 'Accept: application/json' -G "$GL_URL/api/search/universal/relative" \
   --data-urlencode 'query=kubernetes_namespace_name:<namespace> AND message:error' \
   --data-urlencode 'range=3600' \
