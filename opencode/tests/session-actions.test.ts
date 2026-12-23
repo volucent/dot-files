@@ -13,9 +13,11 @@ const output = join(root, "tool-output", "tool_example")
 const previous = process.env.OPENCODE_DB
 process.env.OPENCODE_DB = join(root, "test.db")
 const db = new Database(process.env.OPENCODE_DB)
-db.exec("create table session_message(id, session_id, type, time_created, data)")
+db.exec("create table session_message(id, session_id, type, time_created, data, seq)")
+db.exec("create table session_part(session_id, message_id, ordinal, type, data)")
+db.exec("create table session_v2(id, parent_id, directory, project_id default 'abcdef', title, time_busy, time_idle)")
 const { cleanupSession, reviewWithAstra } = await import("../plugins/workbench/session-actions")
-const { historyReader, usageReader, modelHistory, initialInbox, pendingReviews } = await import("../plugins/workbench/db")
+const { historyReader, usageReader, modelHistory, initialInbox, pendingReviews, reviewTexts, sessionTexts } = await import("../plugins/workbench/db")
 afterAll(() => {
   db.close()
   if (previous === undefined) delete process.env.OPENCODE_DB
@@ -93,10 +95,24 @@ test("idle history refreshes on external writes, prompt changes and timer expiry
   }
 })
 
+test("review links include later messages and replies but skip tool output and reasoning", () => {
+  db.exec(`
+    insert into session_message values
+      ('question','stack','user',0,'{"text":"Review !5"}',9),
+      ('answer','stack','assistant',0,'{}',10);
+    insert into session_part values
+      ('stack','answer',0,'reasoning','{"text":"!6"}'),
+      ('stack','answer',1,'tool','{"text":"!7"}'),
+      ('stack','answer',2,'text','{"text":"Opened !8"}');
+  `)
+  expect(reviewTexts("stack")).toEqual(["Review !5", "Opened !8"])
+  expect(sessionTexts("empty").messages).toEqual([])
+})
+
 test("usage refreshes after writes, at midnight and when the oldest message leaves the week", () => {
   const read = usageReader(3000)
   const day = new Date(2026, 1, 10).getTime()
-  const add = (at: number) => db.run("insert into session_message values(null,'a','assistant',?,?)",
+  const add = (at: number) => db.run("insert into session_message(session_id,type,time_created,data) values('a','assistant',?,?)",
     [at, JSON.stringify({ tokens: { input: 10, output: 5 }, model: { id: "example" } })])
   try {
     setSystemTime(new Date(day))
@@ -112,7 +128,7 @@ test("usage refreshes after writes, at midnight and when the oldest message leav
     expect(read(day).week.input).toBe(10)
     expect(read(day).today.input).toBe(10)
     for (const id of ["opus", "fable", "claude-opus-5-5", "sonnet"]) {
-      db.run("insert into session_message values(null,'a','assistant',?,?)",
+      db.run("insert into session_message(session_id,type,time_created,data) values('a','assistant',?,?)",
         [day, JSON.stringify({ model: { providerID: "claude-agent", id }, tokens: { output: 3 } })])
     }
     setSystemTime(new Date(day + 9000))
@@ -129,7 +145,7 @@ test("usage keeps versions across alias changes, duplicate events and restarts",
   const path = join(root, "versions.sqlite")
   const day = new Date(2026, 2, 1).getTime()
   for (const [i, id] of ["opus", "opus", "opus", "claude-opus-5-6", "claude-opus-5-5"].entries()) {
-    db.run("insert into session_message values(?,'a','assistant',?,?)",
+    db.run("insert into session_message(id,session_id,type,time_created,data) values(?,'a','assistant',?,?)",
       [`m${i}`, day, JSON.stringify({ model: { providerID: "claude-agent", id }, tokens: { output: 2 ** i } })])
   }
   const first = modelHistory(path)
@@ -157,18 +173,16 @@ test("cleanup requires a fresh confirmation, keeps shared files, and moves the c
   writeFileSync(output, "temporary")
   writeFileSync(output + "2", "unrelated")
   db.exec(`
-    create table session_v2(id, parent_id, directory, project_id default 'abcdef', title, time_busy, time_idle);
     create table project(id, vcs, worktree);
     create table session_inbox(session_id);
     create table job(session_id, status);
-    create table session_part(session_id, type, data);
   `)
   db.run("insert into project values ('abcdef','git',?)", [project])
   const add = (id: string, parent: string | null) =>
     db.run("insert into session_v2(id,parent_id,directory) values (?,?,?)", [id, parent, tree])
   add("root", null)
   add("child", "root")
-  db.run("insert into session_part values ('child','tool',?)", [JSON.stringify({ state: { metadata: { outputPath: output } } })])
+  db.run("insert into session_part(session_id,type,data) values ('child','tool',?)", [JSON.stringify({ state: { metadata: { outputPath: output } } })])
   let confirm = () => false
   let fail = false
   let deleted = false

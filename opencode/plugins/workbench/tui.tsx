@@ -42,9 +42,9 @@ import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadTitled, markTitled, reviewTitle } from "./titles"
 import { loadSettings, saveSettings, type Settings } from "./settings"
 import { cleanupSession, reviewWithAstra } from "./session-actions"
-import { gitInfo, reviewByNumber, reviewNumber, linearTicket, linearUrl, branchUrl, openUrl, installFinderLinks, openLocal, type Remote, type Review } from "./links"
+import { gitInfo, sessionReviews, linearTicket, linearUrl, branchUrl, openUrl, installFinderLinks, openLocal, type Remote, type Review } from "./links"
 import {
-  historyReader, sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts,
+  historyReader, sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts, reviewTexts,
   usageOfTree, usageReader, modelHistory, latestClaudeLimits, lastProject, subagentCount, subagents, recentRoots, cleanupFamily, iterationUntil,
   initialInbox, pendingReviews, reviewTarget, type ReviewInbox, type SessionRow, type Subagent, type Usage,
 } from "./db"
@@ -1241,7 +1241,7 @@ export default Plugin.define({
     })
 
     // ---- Right panel: links, worktree, usage ----------------------------------
-    type Links = { root: string; ticket?: string; review?: Review; branch?: string; remote?: Remote }
+    type Links = { root: string; ticket?: string; reviews?: Review[]; branch?: string; remote?: Remote }
     // Clickable line: label, text, and "↗"; brighter on hover.
     const LinkLine = (props: { label: string; text: string; onClick: () => void; fg?: string }) => {
       const [hover, setHover] = createSignal(false)
@@ -1299,11 +1299,10 @@ export default Plugin.define({
             if (!loc) return
             const texts = sessionTexts(id)
             const g = await gitInfo(loc.directory)
-            let review = g.review
-            const named = reviewNumber(g.remote, texts.title, ...texts.messages)
-            if (!review && named && g.remote) review = await reviewByNumber(loc.directory, g.remote, named)
-            const ticket = linearTicket(g.branch, review?.title, texts.title, ...texts.messages)
-            if (root() === id) setLinks({ root: id, ticket, review, branch: g.branch, remote: g.remote })
+            const messages = reviewTexts(id)
+            const reviews = await sessionReviews(loc.directory, g, [...messages, texts.title, ...texts.messages])
+            const ticket = linearTicket(g.branch, g.reviews[0]?.title, texts.title, ...texts.messages, ...reviews.map(r => r.title))
+            if (root() === id) setLinks({ root: id, ticket, reviews, branch: g.branch, remote: g.remote })
           } catch {}
         }
         void loadLinks()
@@ -1351,20 +1350,20 @@ export default Plugin.define({
         const overridden = () => nextWorktree() !== undefined && project() && nextWorktree() !== projectUsesWorktree(project()!)
         return (
           <box flexDirection="column" ref={(el: any) => { self = el; setTimeout(() => hideTitle(el), 0) }}>
-            <Show when={L().ticket || L().review || showBranch() || L().remote}>
+            <Show when={L().ticket || L().reviews?.length || showBranch() || L().remote}>
               <text fg={c.text()} attributes={1}>
                 Session
               </text>
               <Show when={L().ticket}>
                 <LinkLine label="Linear" text={L().ticket + " ↗"} onClick={() => openUrl(linearUrl(L().ticket!))} />
               </Show>
-              <Show when={L().review}>
-                <LinkLine label={L().review!.kind === "mr" ? "MR" : "PR"} text={reviewText(L().review!)} onClick={() => openUrl(L().review!.url)} />
-              </Show>
+              <For each={L().reviews}>
+                {(review) => <LinkLine label={review.kind === "mr" ? "MR" : "PR"} text={reviewText(review)} onClick={() => openUrl(review.url)} />}
+              </For>
               <Show when={showBranch()}>
                 <LinkLine label="Branch" text={showBranch()! + " ↗"} onClick={() => openUrl(branchUrl(L().remote!, showBranch()!))} />
               </Show>
-              <Show when={!L().review && !showBranch() && L().remote}>
+              <Show when={!L().reviews?.length && !showBranch() && L().remote}>
                 <LinkLine label="Repo" text={L().remote!.path.split("/").pop() + " ↗"} onClick={() => openUrl(L().remote!.web)} />
               </Show>
               <text> </text>

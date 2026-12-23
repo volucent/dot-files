@@ -14,7 +14,7 @@ export const LINEAR_TEAMS = ["FP", "TRU", "BE", "TRE"]
 
 export type Remote = { kind: "gitlab" | "github"; host: string; path: string; web: string }
 export type Review = { kind: "mr" | "pr"; number: number; url: string; state?: string; draft?: boolean; title?: string }
-export type GitInfo = { branch: string; remote?: Remote; review?: Review }
+export type GitInfo = { branch: string; remote?: Remote; reviews: Review[] }
 
 function run(cmd: string, args: string[], cwd: string, timeout = 8000): Promise<string> {
   return new Promise((resolve) => {
@@ -43,42 +43,48 @@ export function reviewUrl(r: Remote, number: number): string {
 
 const DEFAULT_BRANCHES = new Set(["main", "master", "develop", "dev", "trunk"])
 
-async function findReview(dir: string, remote: Remote, branch: string): Promise<Review | undefined> {
-  if (!branch || DEFAULT_BRANCHES.has(branch)) return undefined
+function gitlabReview(mr: any): Review {
+  return { kind: "mr", number: mr.iid, url: mr.web_url, state: mr.state, draft: Boolean(mr.draft), title: mr.title }
+}
+
+async function findReviews(dir: string, remote: Remote, branch: string): Promise<Review[]> {
+  if (!branch || DEFAULT_BRANCHES.has(branch)) return []
   try {
     if (remote.kind === "gitlab") {
-      const out = await run("glab", ["mr", "list", "--source-branch", branch, "--all", "-F", "json", "-P", "5"], dir)
-      const mr = (JSON.parse(out || "[]") as any[]).sort((a, b) => (a.state === "opened" ? -1 : 0) - (b.state === "opened" ? -1 : 0))[0]
-      return mr ? { kind: "mr", number: mr.iid, url: mr.web_url, state: mr.state, draft: Boolean(mr.draft), title: mr.title } : undefined
+      const out = await run("glab", ["mr", "list", "--source-branch", branch, "--all", "-F", "json", "-P", "100"], dir)
+      const all = (JSON.parse(out || "[]") as any[]).map(gitlabReview)
+      const open = all.filter((mr) => mr.state === "opened")
+      return open.length ? open : all.slice(0, 1)
     }
     const out = await run("gh", ["pr", "list", "--head", branch, "--state", "all", "--json", "number,url,state,isDraft,title", "--limit", "5"], dir)
     const pr = (JSON.parse(out || "[]") as any[])[0]
-    return pr ? { kind: "pr", number: pr.number, url: pr.url, state: String(pr.state).toLowerCase(), draft: Boolean(pr.isDraft), title: pr.title } : undefined
+    return pr ? [{ kind: "pr", number: pr.number, url: pr.url, state: String(pr.state).toLowerCase(), draft: Boolean(pr.isDraft), title: pr.title }] : []
   } catch {
-    return undefined
+    return []
   }
 }
 
-// One MR/PR by number (when the session names it but its folder is not on
-// that branch, e.g. a review session in the main checkout); cached 5 minutes.
-const byNumber = new Map<string, { at: number; value: Promise<Review | undefined> }>()
-export function reviewByNumber(dir: string, remote: Remote, number: number): Promise<Review | undefined> {
-  const key = `${remote.web}#${number}`
-  const hit = byNumber.get(key)
+// Batch GitLab lookups across source branches; share requests across remounts.
+const byNumbers = new Map<string, { at: number; value: Promise<Review[]> }>()
+function reviewsByNumber(dir: string, remote: Remote, numbers: number[]): Promise<Review[]> {
+  const key = `${remote.web}#${numbers.join(",")}`
+  const hit = byNumbers.get(key)
   if (hit && Date.now() - hit.at < 300_000) return hit.value
-  const value = (async (): Promise<Review | undefined> => {
+  const value = (async (): Promise<Review[]> => {
     try {
       if (remote.kind === "gitlab") {
-        const mr = JSON.parse((await run("glab", ["mr", "view", String(number), "-F", "json"], dir)) || "null")
-        return mr ? { kind: "mr", number, url: mr.web_url ?? reviewUrl(remote, number), state: mr.state, draft: Boolean(mr.draft), title: mr.title } : undefined
+        const query = numbers.map(n => `iids[]=${n}`).join("&")
+        const out = await run("glab", ["api", `projects/:fullpath/merge_requests?per_page=100&${query}`], dir)
+        return (JSON.parse(out) as any[]).map(gitlabReview)
       }
+      const [number] = numbers
       const pr = JSON.parse((await run("gh", ["pr", "view", String(number), "--json", "number,url,state,isDraft,title"], dir)) || "null")
-      return pr ? { kind: "pr", number, url: pr.url, state: String(pr.state).toLowerCase(), draft: Boolean(pr.isDraft), title: pr.title } : undefined
+      return pr ? [{ kind: "pr", number, url: pr.url, state: String(pr.state).toLowerCase(), draft: Boolean(pr.isDraft), title: pr.title }] : []
     } catch {
-      return undefined
+      return []
     }
   })()
-  byNumber.set(key, { at: Date.now(), value })
+  byNumbers.set(key, { at: Date.now(), value })
   return value
 }
 
@@ -90,8 +96,8 @@ export function gitInfo(dir: string): Promise<GitInfo> {
   const value = (async (): Promise<GitInfo> => {
     const [branch, url] = await Promise.all([run("git", ["branch", "--show-current"], dir, 3000), run("git", ["remote", "get-url", "origin"], dir, 3000)])
     const remote = url ? parseRemote(url) : undefined
-    const review = remote ? await findReview(dir, remote, branch) : undefined
-    return { branch, remote, review }
+    const reviews = remote ? await findReviews(dir, remote, branch) : []
+    return { branch, remote, reviews }
   })()
   cache.set(dir, { at: Date.now(), value })
   return value
@@ -133,6 +139,40 @@ export function reviewNumber(remote: Remote | undefined, ...texts: Array<string 
     if (m) return Number(m[1])
   }
   return undefined
+}
+
+// Keep stack order as written. A Markdown label such as [!42] may point at
+// another project, so use its destination rather than interpreting it locally.
+export function reviewNumbers(remote: Remote, texts: string[]): number[] {
+  const numbers = new Set<number>()
+  const gitlab = remote.kind === "gitlab"
+  const prefix = remote.web + (gitlab ? "/-/merge_requests/" : "/pull/")
+  const refs = gitlab
+    ? /https?:\/\/[^\s<>()]+|(?<![\w/])!(\d+)\b|\b(?:merge request|MR)\s*#(\d+)\b/gi
+    : /https?:\/\/[^\s<>()]+|\b(?:pull request|PR)\s*[#!](\d+)\b/gi
+  for (const text of texts) {
+    for (const m of text.replace(/\[[^\]\n]*\]\((https?:\/\/[^\s)]+)\)/gi, "$1").matchAll(refs)) {
+      const digits = m[1] ?? m[2] ?? (m[0].startsWith(prefix) && m[0].slice(prefix.length).match(/^\d+\b/)?.[0])
+      const n = Number(digits)
+      if (Number.isSafeInteger(n) && n > 0) numbers.add(n)
+    }
+  }
+  return [...numbers]
+}
+
+export async function sessionReviews(dir: string, git: GitInfo, texts: string[]): Promise<Review[]> {
+  const { remote, reviews } = git
+  if (!remote) return reviews
+  const known = new Map(reviews.map(r => [r.number, r]))
+  const named = reviewNumbers(remote, texts)
+  const missing = named.filter(n => !known.has(n))
+  const size = remote.kind === "gitlab" ? 100 : 1
+  for (let i = 0; i < missing.length; i += size) {
+    const rows = await reviewsByNumber(dir, remote, missing.slice(i, i + size))
+    for (const row of rows) known.set(row.number, row)
+  }
+  const order = new Set([...named, ...reviews.map(r => r.number)])
+  return Array.from(order, n => known.get(n)).filter((r): r is Review => !!r)
 }
 
 export function openUrl(url: string) {
