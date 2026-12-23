@@ -1320,8 +1320,18 @@ export default Plugin.define({
           const b = L().branch
           return b && L().remote && !["main", "master", "develop", "dev", "trunk"].includes(b) ? b : undefined
         }
-        const line = (label: string, u: Pick<Usage, "input" | "output" | "cost"> | undefined, extra = "") =>
-          u ? `${label.padEnd(8)}${fmt(u.input + u.output).padStart(5)}${u.cost > 0 ? `  $${u.cost.toFixed(2)}` : ""}${extra}` : label
+        const tokenLine = (label: string, tokens: number) => {
+          const value = fmt(tokens)
+          const room = PANEL_TEXT - value.length
+          return cut(label, room - 1).padEnd(room) + value
+        }
+        const totalLine = (label: string, u: Pick<Usage, "input" | "output" | "cost">) =>
+          tokenLine(u.cost > 0 ? `${label}  $${u.cost.toFixed(2)}` : label, u.input + u.output)
+        const sessionDetail = (u: Usage) => {
+          const metrics = [`↑ ${fmt(u.input)}`, `↓ ${fmt(u.output)}`, `↻ ${fmt(u.cacheRead)}`]
+          const line = "  " + metrics.join("  ")
+          return line.length <= PANEL_TEXT ? line : metrics.join(" ")
+        }
         const count = poll(() => subagentCount(root()), 2000)
         const [overSubs, setOverSubs] = createSignal(false)
         const live = (meters?: Meter[]) => meters?.filter((m) => m.reset > limitsNow()) ?? []
@@ -1398,13 +1408,15 @@ export default Plugin.define({
             <Show when={stats().value}>
               {(s) => (
                 <box flexDirection="column">
-                  <text fg={c.muted()}>{line("Session", s().tree, s().tree.children > 0 ? `  +${s().tree.children} sub` : "")}</text>
-                  <text fg={c.faint()}>{`  in ${fmt(s().tree.input)} out ${fmt(s().tree.output)} cache ${fmt(s().tree.cacheRead)}`}</text>
-                  <text fg={c.muted()}>{line("Today", s().today, `  ${s().today.sessions} ses`)}</text>
-                  <text fg={c.muted()}>{line("7 days", s().week, `  ${s().week.sessions} ses`)}</text>
+                  <text fg={c.muted()}>{totalLine("Session", s().tree)}</text>
+                  <text fg={c.faint()}>{sessionDetail(s().tree)}</text>
+                  <text> </text>
+                  <text fg={c.muted()}>{totalLine("Today", s().today)}</text>
                   <For each={s().models}>
-                    {(m) => <text fg={c.faint()}>{`  ${cut(usageLabel(m.model), 18).padEnd(18)} ${fmt(m.tokens)}`}</text>}
+                    {(m) => <text fg={c.faint()}>{tokenLine("  " + usageLabel(m.model), m.tokens)}</text>}
                   </For>
+                  <text> </text>
+                  <text fg={c.muted()}>{totalLine("7 days", s().week)}</text>
                 </box>
               )}
             </Show>
