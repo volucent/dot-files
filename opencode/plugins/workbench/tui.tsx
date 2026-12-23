@@ -455,8 +455,8 @@ export default Plugin.define({
     }
 
     // ---- New session: project defaults and one-time checkout choice --------
-    const repoIcon = "\uf401"
-    const worktreeIcon = "\ue5fb"
+    const repoIcon = "\u{f0ccf}"
+    const worktreeIcon = "\ue5fe"
     const [settings, setSettings] = createSignal<Settings>(loadSettings())
     const projectUsesWorktree = (project: string) => settings().projects[project]?.worktree ?? true
     const setProjectUsesWorktree = (project: string, value: boolean) => {
