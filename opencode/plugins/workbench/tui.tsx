@@ -1369,13 +1369,11 @@ export default Plugin.define({
               </Show>
               <text> </text>
             </Show>
-            <Show when={count().value}>
-              <box height={1} onMouseOver={() => setOverSubs(true)} onMouseOut={() => setOverSubs(false)}
-                onMouseUp={(e: any) => { if (e.button === 0) void chooseSub() }}>
-                <text fg={overSubs() ? c.accent() : c.text()} attributes={1}>{`Subagents (${count().value})`}</text>
-              </box>
-              <text> </text>
-            </Show>
+            <box height={1} onMouseOver={() => setOverSubs(true)} onMouseOut={() => setOverSubs(false)}
+              onMouseUp={(e: any) => { if (e.button === 0 && count().value) void chooseSub() }}>
+              <text fg={overSubs() && count().value ? c.accent() : c.text()} attributes={1}>{`Subagents (${count().value ?? "—"})`}</text>
+            </box>
+            <text> </text>
             <text fg={c.text()} attributes={1}>
               Worktree
             </text>
