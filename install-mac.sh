@@ -60,6 +60,8 @@ link opencode/cli.json ~/.config/opencode/cli.json
 link opencode/themes/slate.json ~/.config/opencode/themes/slate.json
 link opencode/plugins/workbench ~/.config/opencode/plugins/workbench
 link opencode/commands/allow-suggest.md ~/.config/opencode/commands/allow-suggest.md
+link opencode/commands/design.md ~/.config/opencode/commands/design.md
+link opencode/skills/claude-design ~/.config/opencode/skills/claude-design
 link opencode/scripts/allow-suggest.py ~/.config/opencode/scripts/allow-suggest.py
 
 # Hammerspoon (files only, so ~/.hammerspoon/keycounts.json stays out of the repo)
