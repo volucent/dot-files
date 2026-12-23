@@ -13,14 +13,11 @@
 //   picked up; when the column is hidden (home screen) the panel hides too.
 // - Click a project in the left panel to open a page listing all of its
 //   sessions (scroll, ↑↓/jk, enter to open, esc to go back).
-// - New sessions start in a fresh git worktree by default (Ctrl+X N, which ⌘N
-//   sends). Opt the next one out in the right panel; set a project's default
-//   on its page. Project history includes worktrees (⎇).
+// - Ctrl+X N (⌘N) offers a new worktree or the main checkout. Set the
+//   default on the project page. Project history includes worktrees (⎇).
 // - The repo a new session goes to follows what you are looking at, not where
 //   opencode was started: the open session's project, the open project page,
-//   or else the project you worked in last. The right panel names it, the left
-//   panel highlights it in Projects, and "+" starts a session there.
-// - Right panel footer: for a worktree session, the repo it belongs to.
+//   or else the project you worked in last. "+" starts a session in a project.
 // - Right: the session's Linear ticket and its GitLab/GitHub MR, PR or branch
 //   (click to open), worktree status, and usage
 //   for the session tree, today and the last 7 days. Context stays below the prompt.
@@ -457,8 +454,9 @@ export default Plugin.define({
       }
     }
 
-    // ---- New session, in a worktree unless opted out ------------------------
-    // New sessions in a project use a worktree unless the project opted out.
+    // ---- New session: project defaults and one-time checkout choice --------
+    const repoIcon = "\uf401"
+    const worktreeIcon = "\ue5fb"
     const [settings, setSettings] = createSignal<Settings>(loadSettings())
     const projectUsesWorktree = (project: string) => settings().projects[project]?.worktree ?? true
     const setProjectUsesWorktree = (project: string, value: boolean) => {
@@ -466,8 +464,6 @@ export default Plugin.define({
       setSettings(next)
       saveSettings(next)
     }
-    // nextWorktree overrides the project default for the next new session only.
-    const [nextWorktree, setNextWorktree] = createSignal<boolean | undefined>(undefined)
     const currentProject = (): string | undefined => {
       const r = ctx.ui.router.current()
       if (r?.type === "session") return sessionLocation(r.sessionID)?.project
@@ -478,7 +474,6 @@ export default Plugin.define({
         return ctx.data.location.default()?.directory
       }
     }
-    const worktreeForNext = (project = currentProject()) => nextWorktree() ?? (project ? projectUsesWorktree(project) : true)
     const toast = (message: string, variant?: string) => ctx.ui.toast?.show?.({ message, ...(variant ? { variant } : {}) })
     // Workbench owns review decisions. Opening a tab changes OpenCode's
     // time_viewed, but must never acknowledge a response here.
@@ -606,17 +601,25 @@ export default Plugin.define({
         const start = target ?? currentProject() ?? ctx.data.location.default()?.directory
         const info = await ctx.client.location.get({ location: { directory: start } })
         const project = info?.project?.directory && info.project.directory !== "/" ? info.project.directory : start
-        const useWorktree = worktreeForNext(project) && info?.project?.id !== "global"
         let directory = project
-        if (useWorktree) {
+        if (info?.project?.id !== "global") {
           if (!info?.project?.id || !project) throw new Error("Cannot determine the worktree project")
-          toast("Creating worktree…")
-          const wt = await ctx.client.worktree.create({ projectID: info.project.id })
-          if (!wt?.directory || resolve(wt.directory) === resolve(project)) throw new Error("No separate worktree returned")
-          directory = wt.directory
+          const worktree = { title: `${worktreeIcon}  New worktree`, value: "worktree" }
+          const main = { title: `${repoIcon}  Main checkout`, value: "main" }
+          const [preferred, other] = projectUsesWorktree(project) ? [worktree, main] : [main, worktree]
+          const choice = await ctx.ui.dialog.select({
+            title: `New session · ${basename(project)}`,
+            options: [{ ...preferred, description: "Default" }, other],
+          })
+          if (!choice) return
+          if (choice === "worktree") {
+            toast("Creating worktree…")
+            const wt = await ctx.client.worktree.create({ projectID: info.project.id })
+            if (!wt?.directory || resolve(wt.directory) === resolve(project)) throw new Error("No separate worktree returned")
+            directory = wt.directory
+          }
         }
         const session = await ctx.client.session.create({ location: { directory } })
-        setNextWorktree(undefined)
         ctx.ui.router.navigate({ type: "session", sessionID: session.id })
         if (directory !== project) toast(`New session in worktree ${basename(directory)}`)
       } catch (e: any) {
@@ -630,7 +633,7 @@ export default Plugin.define({
       commands: [
         {
           id: "workbench.session.new",
-          title: "New session (worktree unless opted out)",
+          title: "New session…",
           group: "Session",
           palette: true,
           bind: "<leader>n",
@@ -1244,15 +1247,13 @@ export default Plugin.define({
     type Links = { root: string; ticket?: string; reviews?: Review[]; branch?: string; remote?: Remote }
     // Ghostty bundles the Git icons. Use a striped circle for Linear so the
     // sidebar doesn't require installing a separate brand font.
-    const linkIcons: Record<string, string> = { Linear: "◍", MR: "\uf407", PR: "\uf407", Branch: "\uf418" }
-    const LinkLine = (props: { label: string; text: string; onClick: () => void; fg?: string }) => {
+    const linkIcons = { Linear: "◍", MR: "\uf407", PR: "\uf407", Branch: "\uf418", Repo: repoIcon, Worktree: worktreeIcon }
+    const LinkLine = (props: { label: keyof typeof linkIcons; text: string; onClick: () => void; fg?: string }) => {
       const [hover, setHover] = createSignal(false)
-      const icon = () => linkIcons[props.label]
-      const width = () => icon() ? 3 : 7
       return (
         <box flexDirection="row" height={1} onMouseOver={() => setHover(true)} onMouseOut={() => setHover(false)} onMouseUp={() => props.onClick()}>
-          <text width={width()} flexShrink={0} fg={c.faint()}>{icon() ?? props.label}</text>
-          <text fg={hover() ? c.text() : props.fg ?? c.muted()}>{cut(props.text, PANEL_TEXT - width())}</text>
+          <text width={3} flexShrink={0} fg={c.faint()}>{linkIcons[props.label]}</text>
+          <text fg={hover() ? c.text() : props.fg ?? c.muted()}>{cut(props.text, PANEL_TEXT - 3)}</text>
         </box>
       )
     }
@@ -1347,11 +1348,7 @@ export default Plugin.define({
           })
           if (sessionID) ctx.ui.router.navigate({ type: "session", sessionID })
         }
-        const here = poll(() => sessionLocation(root()))
-        const project = () => here().value?.project
-        const inWorktree = () => here().value && here().value!.directory !== here().value!.project
-        const next = () => worktreeForNext(project())
-        const overridden = () => nextWorktree() !== undefined && project() && nextWorktree() !== projectUsesWorktree(project()!)
+        const here = poll(() => sessionLocation(input.sessionID))
         return (
           <box flexDirection="column" ref={(el: any) => { self = el; setTimeout(() => hideTitle(el), 0) }}>
             <Show when={L().ticket || L().reviews?.length || showBranch() || L().remote}>
@@ -1377,19 +1374,18 @@ export default Plugin.define({
               <text fg={overSubs() && count().value ? c.accent() : c.text()} attributes={1}>{`Subagents (${count().value ?? "—"})`}</text>
             </box>
             <text> </text>
-            <text fg={c.text()} attributes={1}>
-              Worktree
-            </text>
-            <text fg={c.muted()} onMouseUp={() => openFolder(here().value?.directory)}>
-              {cut("This session  " + (inWorktree() ? "⎇ " + basename(here().value!.directory) : "main checkout"), PANEL_TEXT)}
-            </text>
-            <text fg={c.muted()}>{cut("New session → " + (project() ? basename(project()!) : "?"), PANEL_TEXT)}</text>
-            <box height={1} onMouseDown={() => setNextWorktree(!next())}>
-              <text fg={overridden() ? c.busy() : c.muted()}>
-                {`  ${next() ? "[x]" : "[ ]"} in a worktree${overridden() ? "  (once)" : ""}`}
-              </text>
-            </box>
-            <text> </text>
+            <Show when={here().value}>
+              {(location) => (
+                <box flexDirection="column">
+                  <text fg={c.text()} attributes={1}>Workspace</text>
+                  <LinkLine label="Repo" text={basename(location().project)} onClick={() => openFolder(location().project)} />
+                  <Show when={location().directory !== location().project}>
+                    <LinkLine label="Worktree" text={basename(location().directory)} onClick={() => openFolder(location().directory)} />
+                  </Show>
+                  <text> </text>
+                </box>
+              )}
+            </Show>
             <text fg={c.text()} attributes={1}>
               Usage
             </text>
@@ -1476,36 +1472,6 @@ export default Plugin.define({
               <text fg={hover() ? c.text() : c.faint()}>Jump to my last prompt ↑</text>
             </box>
           </box>
-        )
-      },
-    })
-
-    // ---- Right panel footer: which repo a worktree belongs to --------------
-    // opencode's own footer shows the session's folder and branch; for a
-    // worktree that is a generated name under ~/.local/share/opencode, so name
-    // the repo it was made from on the line below.
-    ctx.ui.slot({
-      append: "sidebar.footer",
-      render: (input: { sessionID: string }) => {
-        const where = createMemo(() => {
-          try {
-            return sessionLocation(input.sessionID)
-          } catch {
-            return undefined
-          }
-        })
-        const repo = () => {
-          const w = where()
-          if (!w || !w.project || w.directory === w.project) return undefined
-          const path = ctx.ui.format?.path?.(w.project) ?? w.project
-          // Trim from the left so the repo's own name stays visible.
-          const room = PANEL_WIDTH - 4 - "⎇ worktree of ".length
-          return "⎇ worktree of " + (path.length <= room ? path : "…" + path.slice(path.length - room + 1))
-        }
-        return (
-          <Show when={repo()}>
-            <text fg={c.muted()} onMouseUp={() => openFolder(where()?.project)}>{repo()}</text>
-          </Show>
         )
       },
     })
