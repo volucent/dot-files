@@ -2,7 +2,7 @@
 // Workbench: a Claude-desktop-like layout for opencode, built only on
 // opencode's plugin API and its own database (no third-party code).
 //
-// - Left: per-project attention slots above working sessions and history.
+// - Left: all waiting sessions, oldest first, above working sessions and history.
 //   To review survives navigation. Reply, click ✓, or use Ctrl+X V to clear
 //   a response. The shortcut also puts the current thread back in the queue.
 //   Completed MR reports share this queue. Reopen reviewed reports from
@@ -34,7 +34,7 @@ import { basename, join, resolve } from "node:path"
 import { modelTag, snapshotModel, usageLabel } from "./model"
 import { claudeMeters, limitLine, readCodexLimits, type Meter } from "./limits"
 import { stableRows, threadTitle } from "./rows"
-import { attentionPage, attentionQueue } from "./attention"
+import { attentionQueue } from "./attention"
 import { readChainReviews, reportTitle, type ChainReview } from "./chain-reviews"
 import { FROG_FRAMES, FROG_PALETTE } from "./frog"
 import { loadTitled, markTitled, reviewTitle } from "./titles"
@@ -219,14 +219,13 @@ const sectionIcons = {
   Working: "\u{f0996}",
   Recent: "\uf1da",
   "MR reviews": "\uf407",
-  More: "…",
 }
 type Section = { label: keyof typeof sectionIcons; detail?: number | string }
 type Row =
   | ({ kind: "section" } & Section)
   | { kind: "group"; label: string; dir: string }
   | { kind: "report"; report: ChainReview }
-  | (SessionRow & { kind: "session"; more?: number; weight?: number })
+  | (SessionRow & { kind: "session" })
 
 export default Plugin.define({
   id: "local.workbench",
@@ -730,45 +729,24 @@ export default Plugin.define({
       const width = props.width
       const [projects, setProjects] = createSignal(!!pageDir())
       const readRecent = historyReader(sessionTree)
-      const [page, setPage] = createSignal(0)
-      const [expanded, setExpanded] = createSignal("")
       const rowKey = (row: Row) => {
         if (row.kind === "session") return row.id
         if (row.kind === "report") return row.report.url
         return row.kind === "group" ? row.dir : row.label
       }
       const retain = stableRows<Row>(rowKey)
-      const retainSlots = stableRows<Row>(rowKey)
-      const queue = attentionQueue()
       const [now, setNow] = createSignal(Date.now(), { equals: (a, b) => Math.abs(a - b) < 60_000 })
       const tree = poll(() => {
         setNow(Date.now())
         return readRecent(ROOT_LIMIT, rootSession() ?? "", waiting(), reviewIDs())
       })
-      createEffect(on(reviewIDs, tree.refresh, { defer: true }))
+      createEffect(on([reviewIDs, waiting], tree.refresh, { defer: true }))
       const sessions = createMemo(() => tree().value, undefined, { equals: (a, b) => a === b || Bun.deepEquals(a, b) })
       const data = createMemo(() => {
         const rows = sessions() ?? []
         for (const s of rows) if (s.title) titles.set(s.id, s.title)
-        return queue(rows, waiting())
+        return attentionQueue(rows, waiting())
       })
-      // Leave room for the scrollable list even with many pending projects.
-      const capacity = createMemo(() => Math.max(1, Math.min(8, Math.floor((props.height() - 5) / 2))))
-      const visible = createMemo(() => attentionPage(data(),
-        capacity(), page(),
-        (key) => settings().projects[key]?.weight ?? 1))
-      const slots = createMemo(() => retainSlots(visible().slots.map(({ session, more, weight }) =>
-        ({ ...session, kind: "session", more, weight }))))
-      const toggleWeight = (key: string) => {
-        const current = settings()
-        const project = current.projects[key]
-        const next: Settings = { ...current, projects: { ...current.projects,
-          [key]: { ...project, weight: project?.weight === 2 ? 1 : 2 } } }
-        try {
-          saveSettings(next)
-          setSettings(next)
-        } catch { toast("Could not save project weight", "error") }
-      }
       let refreshDirectoryAt = 0
       const [directory, setDirectory] = createSignal<Row[]>([])
       function refreshDirectory() {
@@ -789,11 +767,8 @@ export default Plugin.define({
           rows.push({ kind: "section", label, detail })
           for (const s of items) rows.push({ ...s, kind: "session" })
         }
-        const { working, recent, queues } = data()
-        if (expanded()) {
-          const shown = new Set(visible().slots.map(({ session }) => session.id))
-          add("More", (queues.get(expanded()) ?? []).filter((s) => !shown.has(s.id)), basename(expanded()))
-        }
+        const { pending, working, recent } = data()
+        for (const s of pending) rows.push({ ...s, kind: "session" })
         add("Working", working, working.length)
         if (outstanding().length) {
           rows.push({ kind: "section", label: "MR reviews", detail: outstanding().length })
@@ -807,7 +782,6 @@ export default Plugin.define({
         if (projects() === next) return
         refreshDirectoryAt = 0
         setProjects(next)
-        setExpanded("")
         if (scroller) scroller.scrollTop = 0
       }
       // The project a new session would go to right now (see currentProject).
@@ -822,17 +796,6 @@ export default Plugin.define({
           </text>
         )
       }
-      const attentionHeading = () => (
-        <box height={1} flexShrink={projects() ? 0 : 1} flexDirection="row" columnGap={1}>
-          <SectionHeading label="Needs you" detail={data().count} />
-          <Show when={visible().pages > 1}>
-            <text fg={c.accent()} flexShrink={0} onMouseDown={() => {
-              setExpanded("")
-              setPage((visible().page + 1) % visible().pages)
-            }}>{`+${visible().hidden} ›`}</text>
-          </Show>
-        </box>
-      )
       const renderRow = (row: Row) => {
         if (row.kind === "section") return <SectionHeading label={row.label} detail={row.detail} />
         if (row.kind === "report") return <ReportRow report={row.report} width={width} />
@@ -901,8 +864,6 @@ export default Plugin.define({
           else void sessionAction(id, "delete", tree.refresh)
         })
         const onAction = (e: any) => overRow() && e.y === actionEl.y && e.x === actionEl.x
-        let weightEl: any
-        let moreEl: any
         const hit = (e: any, el: any) => el && e.y === el.y && e.x >= el.x && e.x < el.x + el.width
         const onProject = (e: any) => hit(e, projectEl)
         const status = () => (needsInput() ? (approvals().has(row.id) ? "Approve" : "Input") : row.unread ? "Review" : "")
@@ -925,13 +886,6 @@ export default Plugin.define({
             }}
             onMouseDown={(e: any) => {
               if (!row.id || e.button !== 0) return
-              if (hit(e, weightEl)) return toggleWeight(row.project)
-              if (hit(e, moreEl)) {
-                showProjects(false)
-                setExpanded(expanded() === row.project ? "" : row.project)
-                if (scroller) scroller.scrollTop = 0
-                return
-              }
               if (onAction(e)) return action.press(row.id)
               if (onProject(e)) return openProject(row.project)
               ctx.ui.router.navigate({ type: "session", sessionID: row.id })
@@ -965,16 +919,6 @@ export default Plugin.define({
                   {" " + status()}
                 </text>
               </Show>
-              <Show when={!!row.more}>
-                <text ref={(el: any) => (moreEl = el)} flexShrink={0} fg={c.accent()}>
-                  {(expanded() === row.project ? " −" : " +") + row.more}
-                </text>
-              </Show>
-              <Show when={!!row.weight}>
-                <text ref={(el: any) => (weightEl = el)} flexShrink={0} fg={row.weight === 2 ? c.accent() : c.muted()}>
-                  {" " + row.weight + "×"}
-                </text>
-              </Show>
               <text flexShrink={0} fg={c.faint()}>
                 {" " + elapsed()}
               </text>
@@ -986,7 +930,11 @@ export default Plugin.define({
       return (
         <box flexDirection="column" height={Math.max(2, props.height())}>
           <box flexDirection="row" height={1} flexShrink={0} columnGap={1}>
-            <Show when={projects()} fallback={<Show when={data().count > 0}>{attentionHeading()}</Show>}>
+            <Show when={projects()} fallback={
+              <Show when={data().pending.length > 0}>
+                <SectionHeading label="Needs you" detail={data().pending.length} />
+              </Show>
+            }>
               <text fg={c.accent()} onMouseDown={() => showProjects(false)}>‹ Back</text>
             </Show>
             <box flexGrow={1} />
@@ -999,10 +947,6 @@ export default Plugin.define({
           </Show>
           <Show when={chain().error}>
             <text fg={c.attention()} onMouseUp={chooseReport}>Chain Reviewer unavailable</text>
-          </Show>
-          <Show when={data().count > 0}>
-            <Show when={projects()}>{attentionHeading()}</Show>
-            <For each={slots()}>{renderRow}</For>
           </Show>
           <scrollbox ref={(el: any) => (scroller = el)} flexGrow={1} minHeight={0}>
             <For each={list()}>{renderRow}</For>

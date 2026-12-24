@@ -8,7 +8,7 @@ import { dirname, join } from "node:path"
 
 const FILE = join(homedir(), ".local/state/opencode-workbench/settings.json")
 
-export type Settings = { projects: Record<string, { worktree?: boolean; weight?: 1 | 2 }> }
+export type Settings = { projects: Record<string, { worktree?: boolean }> }
 
 export function loadSettings(): Settings {
   try {
