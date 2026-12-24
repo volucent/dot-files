@@ -214,13 +214,7 @@ function poll<T>(read: () => T, ms = REFRESH_MS): (() => { value?: T; error?: st
   return Object.assign(state, { refresh: () => setState(run()) })
 }
 
-const sectionIcons = {
-  "Needs you": "\u{f0cbc}",
-  Working: "\u{f0996}",
-  Recent: "\uf1da",
-  "MR reviews": "\uf407",
-}
-type Section = { label: keyof typeof sectionIcons; detail?: number | string }
+type Section = { label: "Review" | "Working" | "Recent" | "MR reviews"; detail?: number }
 type Row =
   | ({ kind: "section" } & Section)
   | { kind: "group"; label: string; dir: string }
@@ -787,12 +781,10 @@ export default Plugin.define({
       // The project a new session would go to right now (see currentProject).
       const target = createMemo(() => currentProject())
       const SectionHeading = (props: Section) => {
-        const [over, setOver] = createSignal(false)
-        const color = () => props.label === "Needs you" ? c.attention() : props.label === "Working" ? c.busy() : c.muted()
+        const color = () => props.label === "Review" ? c.attention() : props.label === "Working" ? c.busy() : c.muted()
         return (
-          <text fg={color()} attributes={1} wrapMode="none" truncate
-            onMouseOver={() => setOver(true)} onMouseOut={() => setOver(false)}>
-            {(over() ? props.label : sectionIcons[props.label]) + (props.detail == null ? "" : `  ${props.detail}`)}
+          <text fg={color()} attributes={1} wrapMode="none" truncate>
+            {props.label + (props.detail == null ? "" : `  ${props.detail}`)}
           </text>
         )
       }
@@ -865,7 +857,7 @@ export default Plugin.define({
         const onAction = (e: any) => overRow() && e.y === actionEl.y && e.x === actionEl.x
         const hit = (e: any, el: any) => el && e.y === el.y && e.x >= el.x && e.x < el.x + el.width
         const onProject = (e: any) => hit(e, projectEl)
-        const status = () => (needsInput() ? (approvals().has(row.id) ? "Approve" : "Input") : row.unread ? "Review" : "")
+        const status = () => (needsInput() ? (approvals().has(row.id) ? "Approve" : "Input") : "")
         return (
           <box
             height={2}
@@ -931,7 +923,7 @@ export default Plugin.define({
           <box flexDirection="row" height={1} flexShrink={0} columnGap={1}>
             <Show when={projects()} fallback={
               <Show when={data().pending.length > 0}>
-                <SectionHeading label="Needs you" detail={data().pending.length} />
+                <SectionHeading label="Review" detail={data().pending.length} />
               </Show>
             }>
               <text fg={c.accent()} onMouseDown={() => showProjects(false)}>‹ Back</text>
