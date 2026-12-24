@@ -33,6 +33,9 @@ user=${FP_GQL_USER:-admin}
 store=${PASSWORD_STORE_DIR:-$HOME/.password-store}
 creds="fp/$env/gql/$user"
 refresh_entry="$creds/refresh-token"
+if [[ $env == qa-staging && $user == qa-user ]]; then
+  creds="fp/qa-staging/user"
+fi
 cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/fp-gql"
 access_file="$cache_dir/$env-$user.access"
 mkdir -p "$cache_dir"

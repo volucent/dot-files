@@ -127,7 +127,7 @@ for mode in drive plan build review; do
 done
 
 # Work tool skills (secrets come from `pass`; shared between Claude and ~/.agents)
-for skill in check-graylog check-qa-staging-db staging-graphql check-slack; do
+for skill in check-graylog check-qa-staging-db staging-graphql fp-qa-staging-login check-slack; do
   link "skills/$skill" ~/.claude/skills/$skill
   link "skills/$skill" ~/.agents/skills/$skill
 done

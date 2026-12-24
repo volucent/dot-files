@@ -19,6 +19,8 @@ Each `signIn` creates a new refresh token on the account, and failed sign-ins co
 
 ## Step 1: Check what is stored
 
+For the Finance Platform QA staging **regular user**, follow `fp-qa-staging-login`. Set `FP_GQL_USER=qa-user` on every `qa-staging` command. This account reads credentials from `fp/qa-staging/user/{u,p}` and keeps tokens separate from admin.
+
 ```bash
 fp-gql staging status
 ```
