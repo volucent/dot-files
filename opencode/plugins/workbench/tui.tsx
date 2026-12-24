@@ -214,7 +214,13 @@ function poll<T>(read: () => T, ms = REFRESH_MS): (() => { value?: T; error?: st
   return Object.assign(state, { refresh: () => setState(run()) })
 }
 
-type Section = { label: "Review" | "Working" | "Recent" | "MR reviews"; detail?: number }
+const sectionIcons = {
+  Review: "\u{f0cbc}",
+  Working: "\u{f0996}",
+  Recent: "\uf1da",
+  "MR reviews": "\uf407",
+}
+type Section = { label: keyof typeof sectionIcons; detail?: number }
 type Row =
   | ({ kind: "section" } & Section)
   | { kind: "group"; label: string; dir: string }
@@ -782,7 +788,7 @@ export default Plugin.define({
       const target = createMemo(() => currentProject())
       const SectionHeading = (props: Section) => (
         <text fg={c.muted()} attributes={1} wrapMode="none" truncate>
-          {props.detail == null ? props.label : `${props.label} (${props.detail})`}
+          {`${sectionIcons[props.label]}  ${props.label}${props.detail == null ? "" : ` (${props.detail})`}`}
         </text>
       )
       const renderRow = (row: Row) => {
@@ -927,7 +933,7 @@ export default Plugin.define({
             </Show>
             <box flexGrow={1} />
             <text flexShrink={0} fg={projects() ? c.text() : c.accent()} attributes={projects() ? 1 : 0} onMouseDown={() => showProjects(true)}>
-              {projects() ? "Projects" : width() < 25 ? " ›" : "Projects ›"}
+              {projects() ? "Projects" : width() < 28 ? " ›" : "Projects ›"}
             </text>
           </box>
           <Show when={tree().error || reviews().error}>
