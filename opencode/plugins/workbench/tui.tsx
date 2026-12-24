@@ -780,14 +780,11 @@ export default Plugin.define({
       }
       // The project a new session would go to right now (see currentProject).
       const target = createMemo(() => currentProject())
-      const SectionHeading = (props: Section) => {
-        const color = () => props.label === "Review" ? c.attention() : props.label === "Working" ? c.busy() : c.muted()
-        return (
-          <text fg={color()} attributes={1} wrapMode="none" truncate>
-            {props.label + (props.detail == null ? "" : `  ${props.detail}`)}
-          </text>
-        )
-      }
+      const SectionHeading = (props: Section) => (
+        <text fg={c.muted()} attributes={1} wrapMode="none" truncate>
+          {props.detail == null ? props.label : `${props.label} (${props.detail})`}
+        </text>
+      )
       const renderRow = (row: Row) => {
         if (row.kind === "section") return <SectionHeading label={row.label} detail={row.detail} />
         if (row.kind === "report") return <ReportRow report={row.report} width={width} />
