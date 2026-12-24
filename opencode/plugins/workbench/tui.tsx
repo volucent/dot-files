@@ -840,7 +840,6 @@ export default Plugin.define({
           if (needsInput()) return approvals().has(row.id) ? "? " : "! "
           if (row.unread) return ""
           if (row.iterating) return "◷ "
-          if (row.busy) return "● "
           return ""
         }
         const fg = () => {
@@ -896,7 +895,7 @@ export default Plugin.define({
               <Show when={mark()}>
                 <text flexShrink={0} fg={fg()}>{mark()}</text>
               </Show>
-              <text flexGrow={1} fg={row.unread || needsInput() ? fg() : c.text()} attributes={current() && !row.unread && !needsInput() ? 1 : 0} wrapMode="none" truncate>
+              <text flexGrow={1} fg={fg()} attributes={current() && !row.unread && !needsInput() && !row.busy && !row.iterating ? 1 : 0} wrapMode="none" truncate>
                 {title()}
               </text>
               <text ref={(el: any) => (actionEl = el)} width={1} flexShrink={0} selectable={false} fg={overRow() && !row.unread ? c.attention() : c.accent()}>
@@ -1225,8 +1224,8 @@ export default Plugin.define({
                     const selected = () => isSelected(entry.index)
                     const button = () => (isHovered("page:" + s()?.id) ? "× " : "")
                     const needsInput = () => waiting().has(s()?.id)
-                    const mark = () => (needsInput() ? "! " : s()?.iterating ? "◷ " : s()?.busy ? "● " : s() && s()!.directory !== directory() ? "⎇ " : "  ")
-                    const fg = () => (needsInput() ? c.attention() : s()?.busy ? c.busy() : s()?.unread ? c.accent() : selected() ? c.text() : c.muted())
+                    const mark = () => (needsInput() ? "! " : s()?.iterating ? "◷ " : s() && s()!.directory !== directory() ? "⎇ " : "  ")
+                    const fg = () => (needsInput() ? c.attention() : s()?.unread ? c.accent() : s()?.busy || s()?.iterating ? c.busy() : selected() ? c.text() : c.muted())
                     const tag = createMemo(() => modelTag(s()?.modelID, s()?.providerID))
                     let rowEl: any
                     const del = rowAction((id) => void sessionAction(id, "delete", list.refresh))
@@ -1254,7 +1253,7 @@ export default Plugin.define({
                         <text fg={tag() ? (PROVIDER_COLOR[tag()!.provider] ?? OTHER_PROVIDER) : c.faint()}>
                           {(tag()?.tag ?? "").padEnd(3) + " "}
                         </text>
-                        <text fg={fg()} attributes={selected() && !s()?.unread && !needsInput() ? 1 : 0}>
+                        <text fg={fg()} attributes={selected() && !s()?.unread && !needsInput() && !s()?.busy && !s()?.iterating ? 1 : 0}>
                           {cut(s()?.title ?? "New session", midW() - 6 - (button() ? button().length - 2 : 0) - 18).padEnd(
                             Math.max(0, midW() - 6 - (button() ? button().length - 2 : 0) - 18),
                           )}
