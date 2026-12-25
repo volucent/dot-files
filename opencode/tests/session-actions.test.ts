@@ -35,7 +35,7 @@ test("review persists through viewing, clears on a prompt, and follows each new 
     create table session_v2(id text primary key, parent_id, time_created default 1, time_archived,
       time_busy, time_idle, time_viewed, idle_outcome default 'succeeded');
     create table session_message(session_id, type, time_created);
-    create table session_inbox(session_id, time_created);
+    create table session_inbox(session_id, time_created, type, delivery, wake_on_restart, payload);
     create table automation(id, session_id, time_created, status, next_due_at, expires_at, trigger, action);
     insert into session_v2(id, parent_id, time_idle, time_viewed) values
       ('read', null, 10, 11), ('waiting', null, 10, 9), ('child', 'waiting', 10, 9),
@@ -65,7 +65,10 @@ test("review persists through viewing, clears on a prompt, and follows each new 
   expect(queue()).toEqual([])
   fixture.run("update session_v2 set time_idle=? where id='child'", [turn + 4])
   expect(queue()).toEqual(["waiting"])
-  fixture.run("insert into session_inbox values ('waiting',?)", [turn + 5])
+  fixture.run(`insert into session_inbox select id, ?, 'synthetic', 'steer', 0,
+    '{"metadata":{"source":"shell","state":"cancelled"}}' from session_v2 where id in ('child','waiting')`, [turn + 5])
+  expect(queue()).toEqual(["waiting"])
+  fixture.run("insert into session_inbox(session_id,time_created) values ('waiting',?)", [turn + 5])
   expect(queue()).toEqual([])
   fixture.close()
 })

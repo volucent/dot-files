@@ -7,6 +7,7 @@ import { Database } from "bun:sqlite"
 import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { ACTIVE_WORKERS, QUEUED_WORK, WORKERS } from "./worker-queries"
 
 export const DB_PATH = process.env.OPENCODE_DB ?? join(homedir(), ".local/share/opencode/opencode.db")
 
@@ -41,8 +42,6 @@ export function historyReader<Args extends unknown[], Row extends { refreshAt: n
 const PROJECT_DIR = `case when p.vcs = 'git' and p.worktree <> '/' then p.worktree else s.directory end`
 
 const ITERATIONS = readFileSync(new URL("./iterations.sql", import.meta.url), "utf8")
-const WORKERS = readFileSync(new URL("./workers.sql", import.meta.url), "utf8")
-const ACTIVE_WORKERS = readFileSync(new URL("./active-workers.sql", import.meta.url), "utf8")
 
 // Use the same state for the review queue and completion sounds, even when
 // the TUI hasn't loaded all children (or their children) into its live store.
@@ -129,7 +128,7 @@ export function pendingReviews(snapshot: string, db = open()) {
        where s.time_archived is null and s.parent_id is null and c.updated = ${ACTIVITY}
          and not exists (select 1 from session_message msg where msg.session_id = s.id
                          and msg.type = 'user' and msg.time_created > c.updated)
-         and not exists (select 1 from session_inbox i where i.session_id = s.id and i.time_created > c.updated)
+          and not exists (select 1 from (${QUEUED_WORK}) i where i.session_id = s.id and i.time_created > c.updated)
      )
      select s.id, ${ACTIVITY} as updated, r.refresh_ms as refreshAt,
             (s.idle_outcome = 'failed' or (r.id is null and not coalesce(w.running, 0) and not coalesce(w.queued, 0))) as ready
@@ -461,7 +460,7 @@ export function subagents(rootID: string): Subagent[] {
        select s.id, t.depth, s.title, s.agent, s.time_created as created,
               coalesce(s.time_busy, s.time_created) as busySince, coalesce(s.time_idle, 0) as idleAt,
               (coalesce(s.time_busy, 0) > coalesce(s.time_idle, 0)
-                or exists (select 1 from session_inbox where session_id = s.id)) as busy, s.idle_outcome as outcome
+                 or exists (select 1 from (${QUEUED_WORK}) where session_id = s.id)) as busy, s.idle_outcome as outcome
        from tree t join session_v2 s on s.id = t.id
        order by s.time_created`,
     )

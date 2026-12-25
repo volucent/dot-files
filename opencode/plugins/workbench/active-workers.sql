@@ -6,7 +6,7 @@ with recursive active(id) as (
   /* Session IDs are nonempty strings. A range lets SQLite skip roots via
      the parent index, unlike IS NOT NULL plus the activity predicate. */
   where parent_id > '' and coalesce(time_busy, 0) > coalesce(time_idle, 0)
-  union select session_id from session_inbox
+  union select session_id from queued_work
 ), ancestors(id, parent_id, running) as (
   select s.id, s.parent_id, s.parent_id is not null
   from active a join session_v2 s on s.id = a.id
