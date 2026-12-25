@@ -34,6 +34,7 @@ import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { modelTag, snapshotModel, usageLabel } from "./model"
 import { claudeMeters, limitLine, readCodexLimits, type Meter } from "./limits"
+import { hardwareReader, HARDWARE_MS } from "./hardware"
 import { stableRows, threadTitle } from "./rows"
 import { attentionQueue } from "./attention"
 import { readChainReviews, reportTitle, type ChainReview } from "./chain-reviews"
@@ -243,6 +244,7 @@ export default Plugin.define({
       setHistoryError(true)
     }
     const readUsage = usageReader(REFRESH_MS, history)
+    const readHardware = hardwareReader()
     // Share one request across session changes. Only refresh while a sidebar is visible.
     const [codex, setCodex] = createSignal<Meter[]>()
     const [claude, setClaude] = createSignal<{ at: number; meters: Meter[] }>()
@@ -1356,6 +1358,11 @@ export default Plugin.define({
           refreshLimits()
         }, 30_000)
         onCleanup(() => clearInterval(limitTimer))
+        const [hardware, setHardware] = createSignal<Awaited<ReturnType<typeof readHardware>>>()
+        const refreshHardware = () => void readHardware().then(setHardware)
+        refreshHardware()
+        const hardwareTimer = setInterval(refreshHardware, HARDWARE_MS)
+        onCleanup(() => clearInterval(hardwareTimer))
         const stats = poll(() => ({
           tree: usageOfTree(root()),
           ...readUsage(startOfDay()),
@@ -1489,6 +1496,15 @@ export default Plugin.define({
             {limitRows("Claude", () => claude()?.meters ?? [])}
             <Show when={claude() && live(claude()?.meters).length}>
               <text fg={c.faint()}>{"Claude updated " + ago(claude()!.at, limitsNow())}</text>
+            </Show>
+            <Show when={hardware()}>
+              {(h) => (
+                <box flexDirection="column" marginTop={1}>
+                  <text fg={c.text()} attributes={1}>Hardware</text>
+                  <text fg={c.muted()}>{`CPU ${h().cpu}  RAM ${h().ram}`}</text>
+                  <text fg={c.muted()}>{`Disk ${h().disk}`}</text>
+                </box>
+              )}
             </Show>
           </box>
         )
