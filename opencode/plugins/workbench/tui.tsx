@@ -993,6 +993,9 @@ export default Plugin.define({
       )
     }
 
+    // Follow the actual sidebar, including automatic layout changes and Ctrl+X B.
+    // During a resize the docked and overlay slots can briefly coexist.
+    const [panelCount, setPanelCount] = createSignal(0)
     // The app slot sits beside the session pane. Reserve a row in that pane
     // so the header never covers the first message or spans either sidebar.
     const SessionHeader = (props: { id: string; width: number }) => {
@@ -1020,11 +1023,15 @@ export default Plugin.define({
             <text fg={c.faint()}>{"  ·  "}</text>
           </Show>
           <text flexGrow={1} fg={c.text()} wrapMode="none" truncate>{title()}</text>
-          <Show when={props.width >= 48 && !parent()}>
+          <Show when={props.width >= 60 && !parent()}>
             <text flexShrink={0} fg={toReview().has(props.id) ? c.accent() : c.muted()} onMouseUp={(e: any) => e.button === 0 && toggleReview()}>
               {toReview().has(props.id) ? "  ✓ Reviewed" : "  Mark for review"}
             </text>
           </Show>
+          <text flexShrink={0} fg={c.accent()} selectable={false}
+            onMouseUp={(e: any) => { if (e.button === 0) ctx.keymap.dispatch("session.sidebar.toggle") }}>
+            {panelCount() > 0 ? "  Hide panel" : "  Show panel"}
+          </text>
         </box>
       )
     }
@@ -1334,6 +1341,8 @@ export default Plugin.define({
     ctx.ui.slot({
       append: "sidebar.content",
       render: (input: { sessionID: string }) => {
+        setPanelCount(n => n + 1)
+        onCleanup(() => setPanelCount(n => n - 1))
         // Hide opencode's session title above the panel's sections, and
         // keep the panel narrow.
         const hideTitle = (el: any) => {
