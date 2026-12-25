@@ -947,15 +947,10 @@ export default Plugin.define({
                 {project}
               </text>
               <box flexGrow={1} />
-              <Show when={overRow()} fallback={
-                <Show when={status() && width() >= 27}>
-                  <text flexShrink={0} fg={c.muted()}>{" " + status()}</text>
-                </Show>
-              }>
-                <text ref={(el: any) => (pinEl = el)} flexShrink={0} selectable={false} fg={c.accent()}>
-                  {isPinned(row.id) ? " Unpin" : " Pin"}
-                </text>
-              </Show>
+              {/* Mounting a new mouse target under the pointer can trigger row mouse-out. */}
+              <text ref={(el: any) => (pinEl = el)} flexShrink={0} selectable={false} fg={overRow() ? c.accent() : c.muted()}>
+                {overRow() ? (isPinned(row.id) ? " Unpin" : " Pin") : status() && width() >= 27 ? " " + status() : ""}
+              </text>
               <text flexShrink={0} fg={c.faint()}>
                 {" " + elapsed()}
               </text>
