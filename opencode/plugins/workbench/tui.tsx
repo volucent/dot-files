@@ -2,7 +2,8 @@
 // Workbench: a Claude-desktop-like layout for opencode, built only on
 // opencode's plugin API and its own database (no third-party code).
 //
-// - Left: all waiting sessions, oldest first, above working sessions and history.
+// - Left: persistent pins, then all other waiting sessions oldest first, working
+//   sessions and history. Hover a row or use the command palette to pin it.
 //   To review survives navigation. Reply, click ✓, or use Ctrl+X V to clear
 //   a response. The shortcut also puts the current thread back in the queue.
 //   Completed MR reports share this queue. Reopen reviewed reports from
@@ -215,6 +216,7 @@ function poll<T>(read: () => T, ms = REFRESH_MS): (() => { value?: T; error?: st
 }
 
 const sectionIcons = {
+  Pinned: "\uf435",
   Review: "\u{f0cbc}",
   Working: "\u{f0996}",
   Recent: "\uf1da",
@@ -482,6 +484,22 @@ export default Plugin.define({
       (reviewRows() ?? []).filter((r) => r.ready).map((r) => [r.id, r.updated] as const),
     ))
     const reviewIDs = createMemo(() => JSON.stringify([...toReview().keys()]))
+    const [pins, savePins] = ctx.storage.store("pinned-sessions", { initial: { ids: [] as string[] } })
+    const pinIDs = createMemo<string[]>(() => [...pins.ids])
+    const isPinned = (id: string) => pinIDs().includes(id)
+    const togglePin = async (id?: string) => {
+      if (!id) return
+      const remove = isPinned(id)
+      try {
+        await savePins((draft: { ids: string[] }) => {
+          draft.ids = draft.ids.filter(value => value !== id)
+          if (!remove) draft.ids.unshift(id)
+        })
+        toast(remove ? "Session unpinned" : "Session pinned")
+      } catch {
+        toast("Could not save pinned sessions", "error")
+      }
+    }
     const rootSession = () => {
       const id = currentSession()
       if (!id) return
@@ -627,6 +645,14 @@ export default Plugin.define({
           run: () => void chooseReport(),
         },
         {
+          id: "workbench.session.toggle-pin",
+          title: isPinned(currentSession() ?? "") ? "Unpin session" : "Pin session",
+          group: "Session",
+          palette: true,
+          enabled: () => !!currentSession(),
+          run: () => void togglePin(currentSession()),
+        },
+        {
           id: "workbench.session.toggle-review",
           title: reviewCommandTitle(),
           group: "Session",
@@ -738,14 +764,14 @@ export default Plugin.define({
       const [now, setNow] = createSignal(Date.now(), { equals: (a, b) => Math.abs(a - b) < 60_000 })
       const tree = poll(() => {
         setNow(Date.now())
-        return readRecent(ROOT_LIMIT, rootSession() ?? "", waiting(), reviewIDs())
+        return readRecent(ROOT_LIMIT, rootSession() ?? "", waiting(), reviewIDs(), pinIDs())
       })
-      createEffect(on([reviewIDs, waiting], tree.refresh, { defer: true }))
+      createEffect(on([reviewIDs, waiting, pinIDs], tree.refresh, { defer: true }))
       const sessions = createMemo(() => tree().value, undefined, { equals: (a, b) => a === b || Bun.deepEquals(a, b) })
       const data = createMemo(() => {
         const rows = sessions() ?? []
         for (const s of rows) if (s.title) titles.set(s.id, s.title)
-        return attentionQueue(rows, waiting())
+        return attentionQueue(rows, waiting(), pinIDs())
       })
       let refreshDirectoryAt = 0
       const [directory, setDirectory] = createSignal<Row[]>([])
@@ -767,8 +793,13 @@ export default Plugin.define({
           rows.push({ kind: "section", label, detail })
           for (const s of items) rows.push({ ...s, kind: "session" })
         }
-        const { pending, working, recent } = data()
-        for (const s of pending) rows.push({ ...s, kind: "session" })
+        const { pinned, pending, working, recent } = data()
+        if (pinned.length) {
+          for (const s of pinned) rows.push({ ...s, kind: "session" })
+          add("Review", pending, pending.length)
+        } else {
+          for (const s of pending) rows.push({ ...s, kind: "session" })
+        }
         add("Working", working, working.length)
         if (outstanding().length) {
           rows.push({ kind: "section", label: "MR reviews", detail: outstanding().length })
@@ -849,6 +880,7 @@ export default Plugin.define({
         // inside it, so the row checks whether it landed on the button.
         let actionEl: any
         let projectEl: any
+        let pinEl: any
         const project = basename(row.project) || row.project
         // Reserve space for the row action so hover never shifts a title.
         const title = createMemo(() => threadTitle(row.title ?? "New session", width() - 3 - Bun.stringWidth(mark())))
@@ -860,6 +892,8 @@ export default Plugin.define({
         const onAction = (e: any) => overRow() && e.y === actionEl.y && e.x === actionEl.x
         const hit = (e: any, el: any) => el && e.y === el.y && e.x >= el.x && e.x < el.x + el.width
         const onProject = (e: any) => hit(e, projectEl)
+        const pin = rowAction(id => void togglePin(id))
+        const onPin = (e: any) => overRow() && hit(e, pinEl)
         const status = () => (needsInput() ? (approvals().has(row.id) ? "Approve" : "Input") : "")
         return (
           <box
@@ -875,16 +909,21 @@ export default Plugin.define({
             onMouseMove={(e: any) => setOverProject(onProject(e))}
             onMouseOut={() => {
               action.cancel()
+              pin.cancel()
               setOverProject(false)
               if (hovered() === "tree:" + row.id) setHovered("")
             }}
             onMouseDown={(e: any) => {
               if (!row.id || e.button !== 0) return
+              if (onPin(e)) return pin.press(row.id)
               if (onAction(e)) return action.press(row.id)
               if (onProject(e)) return openProject(row.project)
               ctx.ui.router.navigate({ type: "session", sessionID: row.id })
             }}
-            onMouseUp={(e: any) => action.release(onAction(e) ? row.id : undefined, e)}
+            onMouseUp={(e: any) => {
+              pin.release(onPin(e) ? row.id : undefined, e)
+              action.release(onAction(e) ? row.id : undefined, e)
+            }}
           >
             <box flexDirection="row" height={1} overflow="hidden">
               <Show when={mark()}>
@@ -908,9 +947,13 @@ export default Plugin.define({
                 {project}
               </text>
               <box flexGrow={1} />
-              <Show when={status() && width() >= 27}>
-                <text flexShrink={0} fg={c.muted()}>
-                  {" " + status()}
+              <Show when={overRow()} fallback={
+                <Show when={status() && width() >= 27}>
+                  <text flexShrink={0} fg={c.muted()}>{" " + status()}</text>
+                </Show>
+              }>
+                <text ref={(el: any) => (pinEl = el)} flexShrink={0} selectable={false} fg={c.accent()}>
+                  {isPinned(row.id) ? " Unpin" : " Pin"}
                 </text>
               </Show>
               <text flexShrink={0} fg={c.faint()}>
@@ -925,8 +968,12 @@ export default Plugin.define({
         <box flexDirection="column" height={Math.max(2, props.height())}>
           <box flexDirection="row" height={1} flexShrink={0} columnGap={1}>
             <Show when={projects()} fallback={
-              <Show when={data().pending.length > 0}>
-                <SectionHeading label="Review" detail={data().pending.length} />
+              <Show when={data().pinned.length} fallback={
+                <Show when={data().pending.length > 0}>
+                  <SectionHeading label="Review" detail={data().pending.length} />
+                </Show>
+              }>
+                <SectionHeading label="Pinned" detail={data().pinned.length} />
               </Show>
             }>
               <text fg={c.accent()} onMouseDown={() => showProjects(false)}>‹ Back</text>

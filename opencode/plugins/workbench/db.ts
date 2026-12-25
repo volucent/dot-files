@@ -139,7 +139,7 @@ export function pendingReviews(snapshot: string, db = open()) {
   ).all(snapshot) as { id: string; updated: number; refreshAt: number | null; ready: number }[]
 }
 
-export function sessionTree(rootLimit: number, pinnedRoot: string, waiting: Set<string>, reviews: string): SessionRow[] {
+export function sessionTree(rootLimit: number, currentRoot: string, waiting: Set<string>, reviews: string, pins: readonly string[] = []): SessionRow[] {
   const rows = open()
     .query(
       `with recursive prompts(id, parent_id) as (
@@ -153,7 +153,8 @@ export function sessionTree(rootLimit: number, pinnedRoot: string, waiting: Set<
            where parent_id is null and time_archived is null
            order by ${ACTIVITY} desc, s.id limit ?1
          )
-         union select ?2
+          union select ?2
+          union select value from json_each(?5)
          union select id from prompts
          union select id from runs
          union select id from workers where running > 0 or queued
@@ -167,7 +168,7 @@ export function sessionTree(rootLimit: number, pinnedRoot: string, waiting: Set<
           and s.id in (select id from visible)
         order by updated desc, s.id`,
     )
-    .all(rootLimit, pinnedRoot, JSON.stringify([...waiting]), reviews) as any[]
+    .all(rootLimit, currentRoot, JSON.stringify([...waiting]), reviews, JSON.stringify(pins)) as any[]
   return rows.map((r) => ({ ...r, busy: Boolean(r.busy), unread: Boolean(r.unread), iterating: Boolean(r.iterating) }))
 }
 

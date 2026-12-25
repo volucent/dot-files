@@ -25,7 +25,7 @@ test("waiting children appear once and leave the queue when answered", () => {
   const review = session("a", 1)
   const rows = [child, parent, review]
   expect(attentionQueue(rows, new Set([child.id, review.id]))).toEqual({
-    pending: [review, child], working: [parent], recent: [],
+    pinned: [], pending: [review, child], working: [parent], recent: [],
   })
   expect(attentionQueue(rows, new Set()).pending).toEqual([review])
 })
@@ -33,6 +33,22 @@ test("waiting children appear once and leave the queue when answered", () => {
 test("working and recent keep recency order as reviews are acknowledged", () => {
   const rows = [4, 3, 2, 1].map(i => ({ ...session("a", i), unread: false, busy: i === 2, iterating: i === 4 }))
   expect(attentionQueue(rows, new Set())).toEqual({
-    pending: [], working: [rows[0], rows[2]], recent: [rows[1], rows[3]],
+    pinned: [], pending: [], working: [rows[0], rows[2]], recent: [rows[1], rows[3]],
+  })
+})
+
+test("pins appear once in saved order and unpinning restores the current status", () => {
+  const review = session("a", 1)
+  const working = { ...session("b", 2), unread: false, busy: true }
+  const child = { ...session("b", 3), parentID: working.id, unread: false }
+  const recent = { ...session("c", 4), unread: false }
+  const rows = [recent, child, working, review]
+  const waiting = new Set([child.id])
+  const pins = [working.id, "deleted", child.id, review.id, recent.id, working.id]
+  expect(attentionQueue(rows, waiting, pins)).toEqual({
+    pinned: [working, child, review, recent], pending: [], working: [], recent: [],
+  })
+  expect(attentionQueue(rows, waiting, [])).toEqual({
+    pinned: [], pending: [review, child], working: [working], recent: [recent],
   })
 })
