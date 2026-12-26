@@ -28,6 +28,8 @@
 // - Status file for the Hammerspoon menu bar (see hammerspoon/opencode.lua).
 import { Plugin } from "@opencode/plugin/tui"
 import { useKeyboard } from "@opentui/solid"
+import { TextRenderable } from "@opentui/core"
+import { messageStamp } from "./timestamps"
 import { createEffect, createMemo, createSelector, createSignal, For, Show, on, onCleanup, untrack } from "solid-js"
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
@@ -993,6 +995,37 @@ export default Plugin.define({
       )
     }
 
+    // The CLI has no message slot. Anchor labels to transcript rows so they
+    // scroll with their messages and don't change the host's measured heights.
+    function findTranscript(node: any, depth = 4): any {
+      if (node.id?.startsWith("scrollbox-")) return node
+      if (depth) for (const child of node.getChildren?.() ?? []) {
+        const scroll = findTranscript(child, depth - 1)
+        if (scroll) return scroll
+      }
+    }
+    const stamped = new WeakMap<object, { id: string; day: string; label: TextRenderable }>()
+    function stampMessages(pane: any, sessionID: string) {
+      const transcript = findTranscript(pane)
+      if (!transcript) return
+      const now = new Date()
+      const day = now.toDateString()
+      for (const row of transcript.getChildren()) {
+        if (!row.id?.startsWith("msg_") || row.y < transcript.y || row.y > transcript.y + transcript.height) continue
+        const prev = stamped.get(row)
+        if (prev?.id === row.id && prev?.day === day && !prev.label.isDestroyed) continue
+        prev?.label.destroy()
+        stamped.delete(row)
+        const stamp = messageStamp(ctx.data.session.message.get(sessionID, row.id), now)
+        if (!stamp) continue
+        const label = new TextRenderable(ctx.renderer, {
+          ...stamp, fg: c.faint(), position: "absolute", right: 2, height: 1, selectable: false,
+        })
+        row.add(label)
+        stamped.set(row, { id: row.id, day, label })
+      }
+    }
+
     // Follow the actual sidebar, including automatic layout changes and Ctrl+X B.
     // During a resize the docked and overlay slots can briefly coexist.
     const [panelCount, setPanelCount] = createSignal(0)
@@ -1058,6 +1091,7 @@ export default Plugin.define({
             if (pane) pane.paddingTop = 1
           }
           if (pane?.width) {
+            stampMessages(pane, currentSession()!)
             const left = pane.x - next.x
             const top = pane.y - next.y
             const prev = header()
