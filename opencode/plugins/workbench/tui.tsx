@@ -633,9 +633,19 @@ export default Plugin.define({
         creating = false
       }
     }
+    const [leftHidden, setLeftHidden] = createSignal(false)
+    const toggleLeft = () => setLeftHidden(hidden => !hidden)
     const stopCommands = ctx.keymap.layer(() => ({
       mode: "global",
       commands: [
+        {
+          id: "workbench.session.toggle-left",
+          title: leftHidden() ? "Show left panel" : "Hide left panel",
+          group: "Session",
+          palette: true,
+          enabled: () => !!currentSession(),
+          run: toggleLeft,
+        },
         {
           id: "workbench.session.new",
           title: "New session…",
@@ -1052,6 +1062,10 @@ export default Plugin.define({
       const deadline = poll(() => iterationUntil(props.id))
       return (
         <box height={1} width={props.width} paddingX={2} flexDirection="row" backgroundColor={c.selected()} overflow="hidden">
+          <text flexShrink={0} fg={c.accent()} selectable={false}
+            onMouseUp={(e: any) => { if (e.button === 0) toggleLeft() }}>
+            {leftHidden() ? "Show left  " : "Hide left  "}
+          </text>
           <Show when={parent()}>
             {(id) => <text fg={c.accent()} flexShrink={0} onMouseUp={() => ctx.ui.router.navigate({ type: "session", sessionID: id() })}>← Parent  ·  </text>}
           </Show>
@@ -1068,14 +1082,14 @@ export default Plugin.define({
             <text fg={c.faint()}>{"  ·  "}</text>
           </Show>
           <text flexGrow={1} fg={c.text()} wrapMode="none" truncate>{title()}</text>
-          <Show when={props.width >= 60 && !parent()}>
+          <Show when={props.width >= 71 && !parent()}>
             <text flexShrink={0} fg={toReview().has(props.id) ? c.accent() : c.muted()} onMouseUp={(e: any) => e.button === 0 && toggleReview()}>
               {toReview().has(props.id) ? "  ✓ Reviewed" : "  Mark for review"}
             </text>
           </Show>
           <text flexShrink={0} fg={c.accent()} selectable={false}
             onMouseUp={(e: any) => { if (e.button === 0) ctx.keymap.dispatch("session.sidebar.toggle") }}>
-            {panelCount() > 0 ? "  Hide panel" : "  Show panel"}
+            {panelCount() > 0 ? "  Hide right" : "  Show right"}
           </text>
         </box>
       )
@@ -1092,11 +1106,29 @@ export default Plugin.define({
         const [header, setHeader] = createSignal<{ left: number; top: number; width: number }>()
         let pane: any
         let anchor: any
+        // Workbench overlays the native vertical tabs. Collapse their layout
+        // column and resize handle together, leaving tab navigation enabled.
+        let collapsed: any[] = []
+        const restoreLeft = () => {
+          for (const node of collapsed) if (!node.isDestroyed) node.visible = true
+          collapsed = []
+        }
         let zeroSince = 0
         const measure = () => {
           if (!anchor) return
           const next = { x: anchor.x ?? 0, y: anchor.y ?? 0 }
           const session = currentSession() && anchor.parent?.findDescendantById?.("session-pane")
+          if (!session || !leftHidden()) {
+            if (collapsed.length) restoreLeft()
+          } else if (next.x >= 16 && !collapsed.length) {
+            const main = anchor.parent
+            const [tabs, body, grip] = main?.parent?.getChildren?.() ?? []
+            if (body === main && tabs?.x === 0 && tabs.width === next.x && tabs.visible) {
+              collapsed = [tabs]
+              if (grip?.visible && grip.width <= 2 && grip.x === next.x - 1) collapsed.push(grip)
+              for (const node of collapsed) node.visible = false
+            }
+          }
           if (session !== pane) {
             if (pane) pane.paddingTop = 0
             pane = session
@@ -1119,6 +1151,7 @@ export default Plugin.define({
         const measureTimer = setInterval(measure, 100)
         onCleanup(() => {
           clearInterval(measureTimer)
+          restoreLeft()
           if (pane) pane.paddingTop = 0
         })
         const width = () => Math.max(0, box().x - 1)
@@ -1132,7 +1165,7 @@ export default Plugin.define({
                 </box>
               )}
             </Show>
-            <Show when={width() >= 16 && !pageDir() && !onReportPage()}>
+            <Show when={width() >= 16 && !(currentSession() && leftHidden()) && !pageDir() && !onReportPage()}>
               <box
                 position="absolute"
                 left={-box().x}
