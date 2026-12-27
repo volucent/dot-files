@@ -30,6 +30,7 @@ import { Plugin } from "@opencode/plugin/tui"
 import { useKeyboard } from "@opentui/solid"
 import { TextRenderable } from "@opentui/core"
 import { messageStamp } from "./timestamps"
+import { marathonReader } from "./marathon"
 import { createEffect, createMemo, createSelector, createSignal, For, Show, on, onCleanup, untrack } from "solid-js"
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
@@ -247,6 +248,8 @@ export default Plugin.define({
     }
     const readUsage = usageReader(REFRESH_MS, history)
     const readHardware = hardwareReader()
+    const marathons = poll(marathonReader())
+    const marathonEnd = (id: string) => marathons().value?.get(id)
     // Share one request across session changes. Only refresh while a sidebar is visible.
     const [codex, setCodex] = createSignal<Meter[]>()
     const [claude, setClaude] = createSignal<{ at: number; meters: Meter[] }>()
@@ -869,7 +872,7 @@ export default Plugin.define({
         const mark = () => {
           if (needsInput()) return approvals().has(row.id) ? "? " : "! "
           if (row.unread) return ""
-          if (row.iterating) return "◷ "
+          if (row.iterating && !marathonEnd(row.id)) return "◷ "
           return ""
         }
         const fg = () => {
@@ -950,6 +953,9 @@ export default Plugin.define({
               >
                 {project}
               </text>
+              <Show when={marathonEnd(row.id)}>
+                {(end) => <text flexShrink={0} fg={c.busy()}>{`  ◷ ${end()}`}</text>}
+              </Show>
               <box flexGrow={1} />
               {/* Mounting a new mouse target under the pointer can trigger row mouse-out. */}
               <text ref={(el: any) => (pinEl = el)} flexShrink={0} selectable={false} fg={overRow() ? c.accent() : c.muted()}>
@@ -1049,11 +1055,16 @@ export default Plugin.define({
           <Show when={parent()}>
             {(id) => <text fg={c.accent()} flexShrink={0} onMouseUp={() => ctx.ui.router.navigate({ type: "session", sessionID: id() })}>← Parent  ·  </text>}
           </Show>
-          <Show when={deadline().value}>
+          <Show when={!marathonEnd(props.id) && deadline().value}>
             {(until) => <text fg={c.busy()} flexShrink={0}>{`◷ until ${new Date(until()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}  ·  `}</text>}
           </Show>
           <Show when={repo()}>
             <text fg={c.accent()} attributes={1} flexShrink={0}>{repo()}</text>
+          </Show>
+          <Show when={marathonEnd(props.id)}>
+            {(end) => <text fg={c.busy()} flexShrink={0}>{`  ◷ until ${end()}`}</text>}
+          </Show>
+          <Show when={repo() || marathonEnd(props.id)}>
             <text fg={c.faint()}>{"  ·  "}</text>
           </Show>
           <text flexGrow={1} fg={c.text()} wrapMode="none" truncate>{title()}</text>
