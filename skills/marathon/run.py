@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import tempfile
@@ -108,6 +109,87 @@ def check_push(s, verified):
     require(active(s, int(time.time())), "Deadline reached during pre-push check")
 
 
+def changed_lines():
+    """Count the net diff against HEAD plus nonignored new text files."""
+    total = 0
+    for row in git("diff", "--no-ext-diff", "--no-textconv", "--numstat", "HEAD", "--").splitlines():
+        added, removed, _ = row.split("\t", 2)
+        if added != "-":
+            total += int(added) + int(removed)
+    for name in git("ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+        if not name:
+            continue
+        path = Path(name)
+        if not stat.S_ISREG(path.lstat().st_mode):
+            continue
+        with path.open("rb") as f:
+            block = f.read(8192)
+            if b"\0" in block:
+                continue
+            while block:
+                total += block.count(b"\n")
+                if total > 500:
+                    return total
+                last = block[-1:]
+                block = f.read(65536)
+                if not block and last != b"\n":
+                    total += 1
+    return total
+
+
+def progress(s, args, now):
+    op = args.op
+    if op == "begin":
+        require("work" not in s, "Implementation already started; use guard")
+        current = snapshot()
+        require(current["root"] == str(Path.cwd()), "Run begin from the worktree root")
+        if s["baseline"]["base"]:
+            require(current["repo"] == s["baseline"]["repo"], "Different repository")
+            require(not current["changes"], "Start in an isolated clean worktree")
+        s["work"] = dict(root=current["root"], branch=current["branch"], head=current["base"],
+                         iteration_head=current["base"],
+                         checkpoint=now, heartbeat=now, iterations=0, pending={}, resolved={})
+        return
+    w = s.get("work")
+    require(w, "Run begin before implementation")
+    if op == "ready":
+        require(args.worker not in w["resolved"], "Use a unique worker delivery ID")
+        w["pending"].setdefault(args.worker, now)
+        return
+    if op == "resolve":
+        require(args.worker in w["pending"] and args.outcome.strip(), "Unknown delivery or missing outcome")
+        del w["pending"][args.worker]
+        w["resolved"][args.worker] = args.outcome
+        return
+    require(str(Path.cwd()) == w["root"], "Run from the recorded implementation root")
+    current = snapshot()
+    require(current["branch"] == w["branch"], "Implementation branch changed")
+    advanced = current["base"] != w["head"]
+    if advanced:
+        if w["head"]:
+            git("merge-base", "--is-ancestor", w["head"], current["base"])
+        w.update(head=current["base"], checkpoint=now, iterations=0)
+    if op == "iteration":
+        w["iterations"] = w["iterations"] + 1 if current["base"] == w["iteration_head"] else 0
+        w["iteration_head"] = current["base"]
+    w["lines"] = changed_lines() if current["base"] else None
+    w["checked"] = now
+    reasons = []
+    if now - w["heartbeat"] >= 900:
+        reasons.append("15m progress note due")
+    if w["pending"]:
+        reasons.append("Review worker deliveries: " + ", ".join(w["pending"]))
+    if current["base"] and s["policy"] != "no-commit":
+        if current["changes"] and now - w["checkpoint"] >= 1800:
+            reasons.append("30m without checkpoint")
+        if w["lines"] > 500:
+            reasons.append("Over 500 uncommitted lines")
+        if current["changes"] and w["iterations"] >= 2:
+            reasons.append("Two iterations without checkpoint")
+    w["due"] = reasons
+    check_owner(s, args.owner, int(time.time()))
+
+
 def update(s, args, now, patch):
     op = args.op
     if op == "status":
@@ -126,7 +208,9 @@ def update(s, args, now, patch):
         s["owner"] = args.owner
         return
     check_owner(s, args.owner, now)
-    if op == "prepush":
+    if op in ("begin", "ready", "resolve", "iteration") or (op == "guard" and "work" in s):
+        progress(s, args, now)
+    elif op == "prepush":
         check_push(s, args.verified)
     elif op == "finish":
         s.update(status="finished", stopped=now, reason=args.reason)
@@ -135,6 +219,8 @@ def update(s, args, now, patch):
                 "Supply a JSON object with existing record keys only")
         require(all(isinstance(v, str) for v in patch.values()), "Use text values")
         s["record"].update(patch)
+        if "work" in s and any(patch.get(k, "").strip() for k in ("progress", "validation", "next")):
+            s["work"]["heartbeat"] = now
     elif op == "reserve":
         require(not s["wake"], "Wake already reserved; reconcile it first")
         at = now + args.seconds
@@ -178,7 +264,7 @@ def execute(args, folder, patch=None):
             path = folder / (args.id + ".json")
             s = json.loads(path.read_text())
             update(s, args, now, patch)
-        if args.op not in ("status", "guard", "prepush"):
+        if args.op not in ("status", "prepush") and (args.op != "guard" or "work" in s):
             s["updated"] = stamp(now)
             save(path, s)
         if s["status"] == "running" and now >= s["end"]:
@@ -189,7 +275,13 @@ def execute(args, folder, patch=None):
                  "stabilize" if fraction < .95 else "handoff")
         clock = dict(now=stamp(now), elapsed=elapsed, remaining=s["end"]-now if active(s, now) else 0,
                      phase=phase if active(s, now) else s["status"])
-        return clock if args.op in ("guard", "prepush") else dict(s, clock=clock, path=str(path))
+        if args.op in ("guard", "iteration") and "work" in s:
+            w = s["work"]
+            clock.update(due=w["due"], lines_at_least=w["lines"],
+                         heartbeat_in=max(0, w["heartbeat"] + 900 - now))
+            if w["due"] and not getattr(args, "stabilize", False):
+                raise ValueError("; ".join(w["due"]) + ". Pause new work; use guard --stabilize")
+        return clock if args.op in ("guard", "iteration", "prepush") else dict(s, clock=clock, path=str(path))
 
 
 def main():
@@ -203,9 +295,15 @@ def main():
         start.add_argument("--" + key, required=True)
     start.add_argument("--policy", choices=["push", "local", "no-commit"], default="push")
     for name in ("guard", "prepush", "status", "note", "finish", "cancel", "reserve", "bind", "consume",
-                 "clear", "takeover"):
+                 "clear", "takeover", "begin", "iteration", "ready", "resolve"):
         p = sub.add_parser(name)
         p.add_argument("id")
+        if name == "guard":
+            p.add_argument("--stabilize", action="store_true", help="Checkpoint and recovery work only")
+        if name in ("ready", "resolve"):
+            p.add_argument("worker", help="unique delivery ID")
+        if name == "resolve":
+            p.add_argument("outcome")
         if name == "prepush":
             p.add_argument("verified", help="full tested commit SHA")
         if name in ("bind", "consume", "clear"):

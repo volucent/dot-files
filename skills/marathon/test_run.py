@@ -124,6 +124,83 @@ class Marathon(unittest.TestCase):
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                  "commit", "-qm", "baseline")
 
+    def begin_work(self, policy="local"):
+        self.init_project()
+        s = self.call("start", policy=policy)
+        self.git("checkout", "-qb", s["branch"])
+        self.call("begin")
+
+    def commit_work(self):
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qam", "Verified slice")
+
+    def test_heartbeat_and_checkpoint_are_independent(self):
+        self.begin_work()
+        Path("owned").write_text("in progress")
+        self.now += 899
+        self.assertEqual(self.call("guard")["heartbeat_in"], 1)
+        self.now += 1
+        self.call("note", note={"workers": "unchanged"})
+        with self.assertRaisesRegex(ValueError, "15m"):
+            self.call("guard")
+        self.call("note", note={"progress": "Reproduced offline regression"})
+        self.call("guard")
+        self.now += 900
+        self.call("note", note={"next": "Verify fix"})
+        with self.assertRaisesRegex(ValueError, "30m"):
+            self.call("guard")
+        self.assertTrue(self.call("guard", stabilize=True)["due"])
+        self.commit_work()
+        self.assertFalse(self.call("guard")["due"])
+        self.call("cancel")
+        with self.assertRaises(ValueError):
+            self.call("guard", stabilize=True)
+
+    def test_line_budget_preserves_index(self):
+        self.begin_work()
+        Path("owned").write_text("a\n"*200)
+        self.git("add", "owned")
+        Path("owned").write_text("a\n"*300)
+        Path("new").write_text("b\n"*199)
+        Path("binary").write_bytes(b"\0\n"*600)
+        Path("link").symlink_to("owned")
+        self.assertEqual(self.call("guard")["lines_at_least"], 500)
+        Path("new").write_text("b\n"*199+"last")
+        with self.assertRaisesRegex(ValueError, "500"):
+            self.call("guard")
+        self.assertEqual(self.git("show", ":owned"), "a\n"*200)
+        self.assertEqual(Path("owned").read_text(), "a\n"*300)
+        self.assertEqual(self.call("status")["work"]["lines"], 501)
+
+    def test_iteration_debt_survives_recovery(self):
+        self.begin_work()
+        Path("owned").write_text("slice")
+        self.call("iteration")
+        with self.assertRaisesRegex(ValueError, "Two iterations"):
+            self.call("iteration")
+        with self.assertRaises(ValueError):
+            self.call("begin")
+        with self.assertRaisesRegex(ValueError, "Two iterations"):
+            self.call("guard")
+        self.commit_work()
+        self.call("guard")
+        self.call("iteration")
+        self.assertEqual(self.call("status")["work"]["iterations"], 0)
+
+    def test_pending_delivery_and_no_commit_policy(self):
+        self.begin_work(policy="no-commit")
+        Path("new").write_text("b\n"*600)
+        self.call("ready", worker="w1")
+        self.call("ready", worker="w1")
+        with self.assertRaisesRegex(ValueError, "w1"):
+            self.call("guard")
+        self.call("resolve", worker="w1", outcome="Reviewed, integrated locally")
+        self.call("iteration")
+        self.call("iteration")
+        self.assertFalse(self.call("guard")["due"])
+        with self.assertRaises(ValueError):
+            self.call("ready", worker="w1")
+
     def test_push_gate(self):
         self.init_project()
         self.call("start", policy="local")
