@@ -11,9 +11,9 @@ test("timestamps use local time and add dates only when needed", () => {
 })
 
 test("stamp prompts and text replies, skipping tools and unloaded messages", () => {
-  expect(messageStamp({ type: "user", time }, now)).toEqual({ content: "09:05", top: 0 })
+  expect(messageStamp({ type: "user", time }, now)).toEqual({ content: "09:05", bottom: 0 })
   const reply = { type: "assistant", time, content: [{ type: "text" }] }
-  expect(messageStamp(reply, now)).toEqual({ content: "09:05", top: -1 })
+  expect(messageStamp(reply, now)).toEqual({ content: "09:05", bottom: -1 })
   expect(messageStamp({ ...reply, content: [{ type: "tool" }] }, now)).toBeUndefined()
   expect(messageStamp(undefined, now)).toBeUndefined()
 })

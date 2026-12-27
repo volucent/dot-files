@@ -1011,7 +1011,8 @@ export default Plugin.define({
       const now = new Date()
       const day = now.toDateString()
       for (const row of transcript.getChildren()) {
-        if (!row.id?.startsWith("msg_") || row.y < transcript.y || row.y > transcript.y + transcript.height) continue
+        // A long reply can start above the viewport while its end is visible.
+        if (!row.id?.startsWith("msg_") || row.y + row.height < transcript.y || row.y >= transcript.y + transcript.height) continue
         const prev = stamped.get(row)
         if (prev?.id === row.id && prev?.day === day && !prev.label.isDestroyed) continue
         prev?.label.destroy()

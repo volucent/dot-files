@@ -7,7 +7,8 @@ export function messageStamp(msg: Message | undefined, now = new Date()) {
   if (!msg?.time?.created || !Number.isFinite(msg.time.created)) return
   const user = msg.type === "user"
   if (!user && (msg.type !== "assistant" || !msg.content?.some(part => part.type === "text"))) return
-  return { content: messageTime(msg.time.created, now), top: user ? 0 : -1 }
+  // Prompts have bottom padding; replies have a gap before the model footer.
+  return { content: messageTime(msg.time.created, now), bottom: user ? 0 : -1 }
 }
 
 export function messageTime(ms: number, now = new Date()) {
