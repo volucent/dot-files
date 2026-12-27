@@ -83,6 +83,9 @@ link skills/review-chain ~/.claude/skills/review-chain
 link skills/review-chain ~/.agents/skills/review-chain
 link skills/weekly-report ~/.claude/skills/weekly-report
 link skills/weekly-report ~/.agents/skills/weekly-report
+link skills/marathon ~/.claude/skills/marathon
+link skills/marathon ~/.agents/skills/marathon
+link opencode/commands/marathon.md ~/.config/opencode/commands/marathon.md
 
 # Other agents (~/.agents)
 if [ ! -d "$MATT_POCOCK_ENGINEERING_SKILLS/grill-with-docs" ]; then
