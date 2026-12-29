@@ -7,7 +7,15 @@ import { promisify } from "node:util"
 const run = promisify(execFile)
 type Checkout = { directory: string; project: string }
 export type ReviewTarget = Checkout & { base: string; branch: string }
-export type ReviewApp = "Ghostty" | "Terminal" | "Zed"
+const apps = ["Ghostty", "Terminal", "Zed"] as const
+export type ReviewApp = typeof apps[number]
+
+// Keep the composer cheap: resolve Git refs only when a shortcut is clicked.
+export function reviewShortcuts(family: Checkout[]) {
+  if (new Set(family.map(s => s.project)).size < 2) return []
+  const unique = new Map(family.map(s => [s.directory, s]))
+  return Array.from(unique.values(), ({ directory, project }) => ({ directory, project, apps }))
+}
 
 async function git(cwd: string, ...args: string[]) {
   try {
@@ -42,7 +50,6 @@ export async function reviewTargets(family: Checkout[]): Promise<ReviewTarget[]>
 }
 
 export function reviewOptions(targets: ReviewTarget[]) {
-  const apps: ReviewApp[] = ["Ghostty", "Terminal", "Zed"]
   return targets.flatMap(target => apps.map(app => ({
     category: [...new Set([basename(target.project), basename(target.directory)])].join(" · "),
     title: `Open ${app}`,
