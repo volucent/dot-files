@@ -634,6 +634,16 @@ export default Plugin.define({
         creating = false
       }
     }
+    // Share discovery between the composer and the right Session panel.
+    const shortcuts = poll(() => {
+      const id = rootSession()
+      if (!id) return []
+      const family = cleanupFamily(id)
+      const current = currentSession()
+      return reviewShortcuts(family, family.find(s => s.id === current)?.directory)
+    }, 15_000)
+    createEffect(on([currentSession, rootSession], shortcuts.refresh, { defer: true }))
+    const shortcutRows = createMemo(() => shortcuts().value?.slice(0, 3) ?? [], undefined, { equals: Bun.deepEquals })
     const externalReview = async () => {
       const id = rootSession()
       if (!id) return
@@ -1608,6 +1618,7 @@ export default Plugin.define({
                   </>
                 )}
               </Show>
+              <ReviewShortcuts compact />
               <text> </text>
             </Show>
             <box height={1} onMouseOver={() => setOverSubs(true)} onMouseOut={() => setOverSubs(false)}
@@ -1659,16 +1670,7 @@ export default Plugin.define({
     })
 
     // ---- Conversation actions above the prompt -----------------------------
-    const ReviewShortcuts = () => {
-      const shortcuts = poll(() => {
-        const id = rootSession()
-        if (!id) return []
-        const family = cleanupFamily(id)
-        const current = currentSession()
-        return reviewShortcuts(family, family.find(s => s.id === current)?.directory)
-      }, 15_000)
-      createEffect(on([currentSession, rootSession], shortcuts.refresh, { defer: true }))
-      const rows = createMemo(() => shortcuts().value ?? [], undefined, { equals: Bun.deepEquals })
+    function ReviewShortcuts(props: { compact?: boolean }) {
       const launch = async (row: ReturnType<typeof reviewShortcuts>[number], app: ReviewApp) => {
         try {
           await openShortcut(row, app)
@@ -1677,20 +1679,22 @@ export default Plugin.define({
         }
       }
       return (
-        <For each={rows().slice(0, 3)}>{row => (
+        <For each={shortcutRows()}>{row => (
           <box flexDirection="row" height={1} columnGap={1}>
-            <text width="35%" wrapMode="none" truncate fg={c.text()}>{basename(row.project) || row.project}</text>
+            <text width={props.compact ? PANEL_TEXT - 12 : "35%"} wrapMode="none" truncate fg={props.compact ? c.muted() : c.text()}>
+              {props.compact ? basename(row.directory) || row.directory : basename(row.project) || row.project}
+            </text>
             <For each={row.apps}>{app => {
               const [over, setOver] = createSignal(false)
               return (
                 <text selectable={false} flexShrink={0} fg={c.accent()} bg={over() ? c.selected() : c.bg()}
                   onMouseOver={() => setOver(true)} onMouseOut={() => setOver(false)}
                   onMouseUp={(e: any) => { if (e.button === 0) void launch(row, app) }}>
-                  {` ${app} `}
+                  {props.compact ? app.slice(0, 3) : ` ${app} `}
                 </text>
               )
             }}</For>
-            <Show when={row.directory !== row.project}>
+            <Show when={!props.compact && row.directory !== row.project}>
               <text fg={c.faint()} wrapMode="none" truncate>{basename(row.directory)}</text>
             </Show>
           </box>
