@@ -1,0 +1,44 @@
+import { expect, test } from "bun:test"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { reviewOptions, reviewScript, reviewTargets } from "../plugins/workbench/external-review"
+
+test("external review uses each checkout's base and only committed changes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "workbench-review-test-"))
+  try {
+    const family = ["API", "Mobile's $(echo test)"].map((name, i) => {
+      const directory = join(root, name)
+      mkdirSync(directory)
+      const git = (...args: string[]) => execFileSync("git", [
+        "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+        "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args,
+      ], { cwd: directory, stdio: "pipe" })
+      git("init", "-b", "feature")
+      git("commit", "--allow-empty", "-m", "base")
+      const ref = "refs/remotes/origin/" + (i ? "develop" : "master")
+      git("update-ref", ref, "HEAD")
+      git("symbolic-ref", "refs/remotes/origin/HEAD", ref)
+      writeFileSync(join(directory, "change"), name + "\n")
+      git("add", "change")
+      git("commit", "-m", "change")
+      writeFileSync(join(directory, "change"), "uncommitted\n")
+      return { project: directory, directory }
+    })
+    const targets = await reviewTargets([...family, family[0], { project: root, directory: join(root, "deleted") }])
+    expect(targets.map(t => t.base)).toEqual(["origin/master", "origin/develop"])
+    expect(reviewOptions(targets).map(o => o.value.app)).toEqual(["Ghostty", "Terminal", "Zed", "Ghostty", "Terminal", "Zed"])
+    const pager = join(root, "fake delta")
+    writeFileSync(pager, '#!/bin/bash\n[[ "$1" == --paging=always ]] && cat\n', { mode: 0o700 })
+    const folder = mkdtempSync(join(root, "launch-"))
+    const script = join(folder, "Review.command")
+    writeFileSync(script, reviewScript(targets[1], pager).replace("exec /bin/zsh -l", "exit"))
+    const output = execFileSync("/bin/bash", [script], { encoding: "utf8" })
+    expect(output).toContain("+Mobile's $(echo test)")
+    expect(output).not.toContain("uncommitted")
+    expect(await Bun.file(script).exists()).toBe(false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

@@ -31,6 +31,7 @@ import { useKeyboard } from "@opentui/solid"
 import { TextRenderable } from "@opentui/core"
 import { messageStamp } from "./timestamps"
 import { marathonReader } from "./marathon"
+import { openReview, reviewOptions, reviewTargets } from "./external-review"
 import { createEffect, createMemo, createSelector, createSignal, For, Show, on, onCleanup, untrack } from "solid-js"
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
@@ -633,6 +634,21 @@ export default Plugin.define({
         creating = false
       }
     }
+    const externalReview = async () => {
+      const id = rootSession()
+      if (!id) return
+      try {
+        const targets = await reviewTargets(cleanupFamily(id))
+        if (!targets.length) return toast("No local Git worktrees found", "warning")
+        const choice = await ctx.ui.dialog.select({
+          title: "Open worktree or branch diff",
+          options: reviewOptions(targets),
+        })
+        if (choice) await openReview(choice)
+      } catch (e: any) {
+        toast(`Could not open review: ${e?.message ?? e}`, "error")
+      }
+    }
     const [leftHidden, setLeftHidden] = createSignal(false)
     const toggleLeft = () => setLeftHidden(hidden => !hidden)
     const stopCommands = ctx.keymap.layer(() => ({
@@ -645,6 +661,14 @@ export default Plugin.define({
           palette: true,
           enabled: () => !!currentSession(),
           run: toggleLeft,
+        },
+        {
+          id: "workbench.session.external-review",
+          title: "Open worktree or branch diff externally",
+          group: "Session",
+          palette: true,
+          enabled: () => !!currentSession(),
+          run: () => void externalReview(),
         },
         {
           id: "workbench.session.new",
@@ -1650,23 +1674,26 @@ export default Plugin.define({
                 const active = () => pending()?.action === action
                 const caption = () => active() ? (pending()?.checking ? "Checking" : progress).padEnd(label.length) : label
                 const fill = () => over() ? c.selected() : c.bg()
-                const width = label.length + 4
+                const width = label.length + (action === "diff" ? 7 : 4)
+                let button: any
                 // Quarter blocks add a thin edge while leaving the rest of each row clear.
                 return (
                   <box
+                    ref={(el: any) => (button = el)}
                     width={width}
                     height={3}
                     onMouseOver={() => setOver(true)}
                     onMouseOut={() => setOver(false)}
                     onMouseUp={(e: any) => {
                       if (e.button !== 0) return
-                      if (action === "diff") ctx.keymap.dispatch("diff.open")
+                      if (action === "diff" && e.x >= button.x + width - 5) void externalReview()
+                      else if (action === "diff") ctx.keymap.dispatch("diff.open")
                       else void sessionAction(currentSession(), action)
                     }}
                   >
                     <text selectable={false} fg={fill()}>{"▂".repeat(width)}</text>
                     <text selectable={false} bg={fill()} attributes={1} fg={pending() && !active() ? c.faint() : action === "delete" ? c.attention() : action === "review" || action === "diff" ? c.accent() : c.text()}>
-                      {`  ${caption()}  `}
+                      {`  ${caption()}${action === "diff" ? "  ▾" : ""}  `}
                     </text>
                     <text selectable={false} fg={fill()}>{"\u{1FB82}".repeat(width)}</text>
                   </box>
