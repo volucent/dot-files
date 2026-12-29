@@ -1043,6 +1043,38 @@ export default Plugin.define({
       }
     }
 
+    // The native viewer already draws a three-part rule across the patch
+    // and its gutters. Keep its hit targets and file navigation intact.
+    const styledDiffNodes = new WeakSet<object>()
+    function styleDiffFiles(patches: any) {
+      for (const file of patches.getChildren()) {
+        const parts = file.getChildren?.()
+        const header = parts?.at(-1)?.getChildren?.()[0]
+        if (!header?.id?.startsWith("diff-file-header-")) continue
+        if (!styledDiffNodes.has(header)) {
+          header.height = 3
+          header.paddingTop = 1
+          styledDiffNodes.add(header)
+        }
+        const name = header.getChildren()[0]?.getChildren?.()[0]
+        if (name instanceof TextRenderable && !styledDiffNodes.has(name)) {
+          name.attributes |= 1
+          styledDiffNodes.add(name)
+        }
+        if (parts.length !== 2 || parts[0].height !== 1) continue
+        const rule = parts[0]
+        if (!styledDiffNodes.has(rule)) {
+          rule.marginTop = 1
+          styledDiffNodes.add(rule)
+        }
+        for (const segment of rule.getChildren()) {
+          if (styledDiffNodes.has(segment) || !segment.border?.includes?.("top")) continue
+          segment.borderColor = c.muted()
+          styledDiffNodes.add(segment)
+        }
+      }
+    }
+
     // Follow the actual sidebar, including automatic layout changes and Ctrl+X B.
     // During a resize the docked and overlay slots can briefly coexist.
     const [panelCount, setPanelCount] = createSignal(0)
@@ -1134,6 +1166,8 @@ export default Plugin.define({
             pane = session
             if (pane) pane.paddingTop = 1
           }
+          const patches = session && anchor.parent?.findDescendantById?.("diff-patches")
+          if (patches) styleDiffFiles(patches)
           // Full-screen diffs keep the hidden session pane mounted.
           if (pane?.width && pane.visible !== false) {
             stampMessages(pane, currentSession()!)
