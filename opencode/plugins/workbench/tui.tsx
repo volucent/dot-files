@@ -31,7 +31,7 @@ import { useKeyboard } from "@opentui/solid"
 import { TextRenderable } from "@opentui/core"
 import { messageStamp } from "./timestamps"
 import { marathonReader } from "./marathon"
-import { openReview, reviewOptions, reviewShortcuts, reviewTargets, type ReviewApp } from "./external-review"
+import { openReview, openShortcut, reviewOptions, reviewShortcuts, reviewTargets, type ReviewApp } from "./external-review"
 import { createEffect, createMemo, createSelector, createSignal, For, Show, on, onCleanup, untrack } from "solid-js"
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
@@ -1662,15 +1662,16 @@ export default Plugin.define({
     const ReviewShortcuts = () => {
       const shortcuts = poll(() => {
         const id = rootSession()
-        return id ? reviewShortcuts(cleanupFamily(id)) : []
+        if (!id) return []
+        const family = cleanupFamily(id)
+        const current = currentSession()
+        return reviewShortcuts(family, family.find(s => s.id === current)?.directory)
       }, 15_000)
-      createEffect(on(rootSession, shortcuts.refresh, { defer: true }))
+      createEffect(on([currentSession, rootSession], shortcuts.refresh, { defer: true }))
       const rows = createMemo(() => shortcuts().value ?? [], undefined, { equals: Bun.deepEquals })
       const launch = async (row: ReturnType<typeof reviewShortcuts>[number], app: ReviewApp) => {
         try {
-          const [target] = await reviewTargets([row])
-          if (!target) throw new Error(`Worktree unavailable: ${row.directory}`)
-          await openReview({ target, app })
+          await openShortcut(row, app)
         } catch (e: any) {
           toast(`Could not open ${app}: ${e?.message ?? e}`, "error")
         }
@@ -1678,7 +1679,7 @@ export default Plugin.define({
       return (
         <For each={rows().slice(0, 3)}>{row => (
           <box flexDirection="row" height={1} columnGap={1}>
-            <text width="35%" wrapMode="none" truncate fg={c.text()}>{basename(row.project)}</text>
+            <text width="35%" wrapMode="none" truncate fg={c.text()}>{basename(row.project) || row.project}</text>
             <For each={row.apps}>{app => {
               const [over, setOver] = createSignal(false)
               return (
@@ -1689,7 +1690,9 @@ export default Plugin.define({
                 </text>
               )
             }}</For>
-            <text fg={c.faint()} wrapMode="none" truncate>{basename(row.directory)}</text>
+            <Show when={row.directory !== row.project}>
+              <text fg={c.faint()} wrapMode="none" truncate>{basename(row.directory)}</text>
+            </Show>
           </box>
         )}</For>
       )

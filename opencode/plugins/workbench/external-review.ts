@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { promisify } from "node:util"
@@ -11,10 +11,12 @@ const apps = ["Ghostty", "Terminal", "Zed"] as const
 export type ReviewApp = typeof apps[number]
 
 // Keep the composer cheap: resolve Git refs only when a shortcut is clicked.
-export function reviewShortcuts(family: Checkout[]) {
-  if (new Set(family.map(s => s.project)).size < 2) return []
+export function reviewShortcuts(family: Checkout[], current?: string) {
   const unique = new Map(family.map(s => [s.directory, s]))
-  return Array.from(unique.values(), ({ directory, project }) => ({ directory, project, apps }))
+  const rows = Array.from(unique.values(), ({ directory, project }) => ({ directory, project, apps }))
+  const active = rows.findIndex(row => row.directory === current)
+  if (active > 0) rows.unshift(...rows.splice(active, 1))
+  return rows
 }
 
 async function git(cwd: string, ...args: string[]) {
@@ -74,8 +76,22 @@ exec /bin/zsh -l
 `
 }
 
+function openFolder(directory: string, app: ReviewApp) {
+  const args = app === "Ghostty"
+    ? ["-na", "Ghostty", "--args", `--working-directory=${directory}`]
+    : ["-a", app, directory]
+  return run("/usr/bin/open", args, { timeout: 8000 })
+}
+
+export async function openShortcut(row: Checkout, app: ReviewApp) {
+  if (!(await stat(row.directory)).isDirectory()) throw new Error(`Folder unavailable: ${row.directory}`)
+  if (app === "Zed") return openFolder(row.directory, app)
+  const [target] = await reviewTargets([row])
+  return target?.base ? openReview({ app, target }) : openFolder(row.directory, app)
+}
+
 export async function openReview({ app, target }: { app: ReviewApp; target: ReviewTarget }) {
-  if (app === "Zed") return run("/usr/bin/open", ["-a", "Zed", target.directory], { timeout: 8000 })
+  if (app === "Zed") return openFolder(target.directory, app)
   const delta = Bun.which("delta")
   if (!delta) throw new Error("Delta is missing from PATH")
   if (!target.base || !(await git(target.directory, "merge-base", target.base, "HEAD"))) {

@@ -5,11 +5,16 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { reviewOptions, reviewScript, reviewShortcuts, reviewTargets } from "../plugins/workbench/external-review"
 
-test("multi-repo chats expose app shortcuts once per worktree, primary first", () => {
+test("all chats expose app shortcuts once per worktree, current first", () => {
   const api = { project: "/api-clone-1", directory: "/silent-canyon" }
   const ui = { project: "/finance-platform-ui", directory: "/fp447-ui" }
   const mobile = { project: "/finance-platform-mobile", directory: "/fp447-mobile" }
-  expect(reviewShortcuts([api, api])).toEqual([])
+  expect(reviewShortcuts([])).toEqual([])
+  expect(reviewShortcuts([api, api])).toEqual([{ ...api, apps: ["Ghostty", "Terminal", "Zed"] }])
+  const folder = { project: "/notes", directory: "/notes" }
+  expect(reviewShortcuts([folder])).toEqual([{ ...folder, apps: ["Ghostty", "Terminal", "Zed"] }])
+  expect(reviewShortcuts([api, ui, mobile], mobile.directory).map(r => r.directory))
+    .toEqual([mobile.directory, api.directory, ui.directory])
   const rows = reviewShortcuts([api, api, ui, mobile, ui])
   expect(rows.map(r => r.directory)).toEqual([api.directory, ui.directory, mobile.directory])
   for (const row of rows) expect(row.apps).toEqual(["Ghostty", "Terminal", "Zed"])
