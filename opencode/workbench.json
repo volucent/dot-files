@@ -1,0 +1,10 @@
+{
+  "repoAliases": {
+    "finance-platform-api": "fp api",
+    "finance-platform-ui": "fp web",
+    "finance-platform-mobile": "fp mob",
+    "dot-files": "v dotf",
+    "hive": "v hive",
+    "atlas": "v atlas"
+  }
+}

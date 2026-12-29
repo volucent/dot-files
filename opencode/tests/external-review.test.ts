@@ -3,7 +3,28 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { reviewOptions, reviewScript, reviewShortcuts, reviewTargets } from "../plugins/workbench/external-review"
+import { pathToFileURL } from "node:url"
+import { readAliases, repoLabels, repoNames, reviewOptions, reviewScript, reviewShortcuts, reviewTargets } from "../plugins/workbench/external-review"
+
+test("aliases follow the remote across clones and stay lowercase after config edits", async () => {
+  const project = mkdtempSync(join(tmpdir(), "api-clone-"))
+  try {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: project, stdio: "pipe" })
+    git("init", "-q")
+    git("remote", "add", "origin", "git@example.org:team/Finance-Platform-API.git")
+    const rows = [{ project, directory: "/silent-canyon" }]
+    const names = await repoNames(rows)
+    const file = pathToFileURL(join(project, "workbench.json"))
+    writeFileSync(file, '{"repoAliases":{"finance-platform-api":"FP API"}}')
+    expect(repoLabels(rows, names, readAliases(file))).toEqual(["fp api"])
+    writeFileSync(file, '{"repoAliases":{"finance-platform-api":"New Label"}}')
+    expect(repoLabels(rows, names, readAliases(file))).toEqual(["new label"])
+    expect(repoLabels([...rows, { project, directory: "/other" }], names, readAliases(file))).toEqual(["new label 1", "new label 2"])
+    expect(repoLabels(rows, names)).toEqual(["finance platform api"])
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})
 
 test("all chats expose app shortcuts once per worktree, current first", () => {
   const api = { project: "/api-clone-1", directory: "/silent-canyon" }

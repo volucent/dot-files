@@ -31,7 +31,7 @@ import { useKeyboard } from "@opentui/solid"
 import { TextRenderable } from "@opentui/core"
 import { messageStamp } from "./timestamps"
 import { marathonReader } from "./marathon"
-import { openReview, openShortcut, reviewOptions, reviewShortcuts, reviewTargets, type ReviewApp } from "./external-review"
+import { openReview, openShortcut, readAliases, repoLabels, repoNames, reviewOptions, reviewShortcuts, reviewTargets, type ReviewApp } from "./external-review"
 import { createEffect, createMemo, createSelector, createSignal, For, Show, on, onCleanup, untrack } from "solid-js"
 import { mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
@@ -644,6 +644,15 @@ export default Plugin.define({
     }, 15_000)
     createEffect(on([currentSession, rootSession], shortcuts.refresh, { defer: true }))
     const shortcutRows = createMemo(() => shortcuts().value?.slice(0, 3) ?? [], undefined, { equals: Bun.deepEquals })
+    const aliases = poll(readAliases)
+    const [names, setNames] = createSignal(new Map<string, string>())
+    createEffect(() => {
+      const rows = shortcutRows()
+      void repoNames(rows).then(result => {
+        if (rows === shortcutRows()) setNames(result)
+      })
+    })
+    const labels = createMemo(() => repoLabels(shortcutRows(), names(), aliases().value), undefined, { equals: Bun.deepEquals })
     const externalReview = async () => {
       const id = rootSession()
       if (!id) return
@@ -652,7 +661,7 @@ export default Plugin.define({
         if (!targets.length) return toast("No local Git worktrees found", "warning")
         const choice = await ctx.ui.dialog.select({
           title: "Open worktree or branch diff",
-          options: reviewOptions(targets),
+          options: reviewOptions(targets, repoLabels(targets, await repoNames(targets), aliases().value)),
         })
         if (choice) await openReview(choice)
       } catch (e: any) {
@@ -1683,10 +1692,15 @@ export default Plugin.define({
         }
       }
       return (
-        <For each={shortcutRows()}>{row => (
+        <For each={shortcutRows()}>{(row, index) => {
+          const [showDirectory, setShowDirectory] = createSignal(false)
+          return (
           <box flexDirection="row" height={1} columnGap={1}>
-            <text width={props.compact ? PANEL_TEXT - 12 : "35%"} wrapMode="none" truncate fg={props.compact ? c.muted() : c.text()}>
-              {props.compact ? basename(row.directory) || row.directory : basename(row.project) || row.project}
+            <text width={props.compact ? PANEL_TEXT - 12 : 17} wrapMode="none" truncate selectable={false}
+              fg={showDirectory() ? c.accent() : props.compact ? c.muted() : c.text()}
+              onMouseOver={() => setShowDirectory(true)} onMouseOut={() => setShowDirectory(false)}
+              onMouseUp={(e: any) => { if (e.button === 0) openFolder(row.directory) }}>
+              {showDirectory() ? basename(row.directory) || row.directory : labels()[index()]}
             </text>
             <For each={row.apps}>{app => {
               const [over, setOver] = createSignal(false)
@@ -1698,11 +1712,9 @@ export default Plugin.define({
                 </text>
               )
             }}</For>
-            <Show when={!props.compact && row.directory !== row.project}>
-              <text fg={c.faint()} wrapMode="none" truncate>{basename(row.directory)}</text>
-            </Show>
           </box>
-        )}</For>
+          )
+        }}</For>
       )
     }
     ctx.ui.slot({

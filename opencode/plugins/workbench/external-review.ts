@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
@@ -9,6 +10,39 @@ type Checkout = { directory: string; project: string }
 export type ReviewTarget = Checkout & { base: string; branch: string }
 const apps = ["Ghostty", "Terminal", "Zed"] as const
 export type ReviewApp = typeof apps[number]
+
+export function readAliases(file = new URL("../../workbench.json", import.meta.url)) {
+  const aliases = new Map<string, string>()
+  const config = JSON.parse(readFileSync(file, "utf8"))
+  for (const [name, label] of Object.entries(config.repoAliases ?? {})) {
+    if (typeof label === "string" && label.trim()) aliases.set(name.toLowerCase(), label.trim().toLowerCase())
+  }
+  return aliases
+}
+
+export async function repoNames(rows: Checkout[]) {
+  const names = new Map<string, string>()
+  await Promise.all([...new Set(rows.map(row => row.project))].map(async project => {
+    const origin = await git(project, "remote", "get-url", "origin")
+    const name = origin.replace(/\/+$/, "").split(/[/:]/).pop()?.replace(/\.git$/i, "")
+    names.set(project, (name || basename(project) || project).toLowerCase())
+  }))
+  return names
+}
+
+export function repoLabels(rows: Checkout[], names: Map<string, string>, aliases?: Map<string, string>) {
+  const labels = rows.map(row => {
+    const name = names.get(row.project) ?? (basename(row.project) || row.project).toLowerCase()
+    return aliases?.get(name) ?? name.replace(/[-_]+/g, " ")
+  })
+  const seen = new Map<string, number>()
+  return labels.map(label => {
+    if (labels.indexOf(label) === labels.lastIndexOf(label)) return label
+    const n = (seen.get(label) ?? 0) + 1
+    seen.set(label, n)
+    return `${label} ${n}`
+  })
+}
 
 // Keep the composer cheap: resolve Git refs only when a shortcut is clicked.
 export function reviewShortcuts(family: Checkout[], current?: string) {
@@ -51,9 +85,9 @@ export async function reviewTargets(family: Checkout[]): Promise<ReviewTarget[]>
   return targets
 }
 
-export function reviewOptions(targets: ReviewTarget[]) {
-  return targets.flatMap(target => apps.map(app => ({
-    category: [...new Set([basename(target.project), basename(target.directory)])].join(" · "),
+export function reviewOptions(targets: ReviewTarget[], labels?: string[]) {
+  return targets.flatMap((target, i) => apps.map(app => ({
+    category: [...new Set([labels?.[i] ?? basename(target.project), basename(target.directory)])].join(" · "),
     title: `Open ${app}`,
     description: app === "Zed" ? "Worktree" : target.base ? `Delta · vs ${target.base}` : "No base branch",
     disabled: app !== "Zed" && !target.base,
