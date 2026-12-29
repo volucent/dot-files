@@ -1134,7 +1134,8 @@ export default Plugin.define({
             pane = session
             if (pane) pane.paddingTop = 1
           }
-          if (pane?.width) {
+          // Full-screen diffs keep the hidden session pane mounted.
+          if (pane?.width && pane.visible !== false) {
             stampMessages(pane, currentSession()!)
             const left = pane.x - next.x
             const top = pane.y - next.y
@@ -1607,11 +1608,11 @@ export default Plugin.define({
         const pending = () => acting().get(currentSession() ?? "")
         return (
           <box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={2}>
-            <For each={["review", "clean", "delete"] as const}>
+            <For each={["review", "diff", "clean", "delete"] as const}>
               {(action) => {
                 const [over, setOver] = createSignal(false)
-                const label = { review: "Astra sub-review", clean: "Clean up", delete: "Delete session" }[action]
-                const progress = { review: "Starting…", clean: "Cleaning", delete: "Deleting…" }[action]
+                const label = { review: "Astra sub-review", diff: "Review diff", clean: "Clean up", delete: "Delete session" }[action]
+                const progress = { review: "Starting…", diff: "", clean: "Cleaning", delete: "Deleting…" }[action]
                 const active = () => pending()?.action === action
                 const caption = () => active() ? (pending()?.checking ? "Checking" : progress).padEnd(label.length) : label
                 const fill = () => over() ? c.selected() : c.bg()
@@ -1624,11 +1625,13 @@ export default Plugin.define({
                     onMouseOver={() => setOver(true)}
                     onMouseOut={() => setOver(false)}
                     onMouseUp={(e: any) => {
-                      if (e.button === 0) void sessionAction(currentSession(), action)
+                      if (e.button !== 0) return
+                      if (action === "diff") ctx.keymap.dispatch("diff.open")
+                      else void sessionAction(currentSession(), action)
                     }}
                   >
                     <text selectable={false} fg={fill()}>{"▂".repeat(width)}</text>
-                    <text selectable={false} bg={fill()} attributes={1} fg={pending() && !active() ? c.faint() : action === "delete" ? c.attention() : action === "review" ? c.accent() : c.text()}>
+                    <text selectable={false} bg={fill()} attributes={1} fg={pending() && !active() ? c.faint() : action === "delete" ? c.attention() : action === "review" || action === "diff" ? c.accent() : c.text()}>
                       {`  ${caption()}  `}
                     </text>
                     <text selectable={false} fg={fill()}>{"\u{1FB82}".repeat(width)}</text>
