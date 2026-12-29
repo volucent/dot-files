@@ -1618,6 +1618,10 @@ export default Plugin.define({
                   </>
                 )}
               </Show>
+              <text> </text>
+            </Show>
+            <Show when={shortcutRows().length > 0}>
+              <text fg={c.text()} attributes={1}>Diff</text>
               <ReviewShortcuts compact />
               <text> </text>
             </Show>
