@@ -74,6 +74,12 @@ test("external review uses each checkout's base and only committed changes", asy
     expect(output).toContain("+Mobile's $(echo test)")
     expect(output).not.toContain("uncommitted")
     expect(await Bun.file(script).exists()).toBe(false)
+    execFileSync("git", ["update-ref", "refs/remotes/origin/master", "HEAD"], { cwd: targets[0].directory })
+    const empty = join(mkdtempSync(join(root, "empty-")), "Review.command")
+    writeFileSync(empty, reviewScript(targets[0], pager).replace("exec /bin/zsh -l", "exit"))
+    const message = execFileSync("/bin/bash", [empty], { encoding: "utf8" })
+    expect(message).toContain("No committed changes vs origin/master")
+    expect(message).not.toContain("uncommitted")
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

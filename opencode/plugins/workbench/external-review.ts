@@ -105,7 +105,12 @@ export function reviewScript(target: ReviewTarget, delta: string) {
 /bin/rmdir "$(/usr/bin/dirname "$0")"
 cd -- ${quote(target.directory)} || exit 1
 printf '%s\\n' ${quote(`${target.branch} · vs ${target.base}`)}
-git --no-pager diff --no-ext-diff --no-textconv ${quote(target.base + "...HEAD")} -- | ${quote(delta)} --paging=always
+range=${quote(target.base + "...HEAD")}
+git diff --quiet --no-ext-diff --no-textconv "$range" --
+case $? in
+  0) printf '%s\\n' ${quote(`No committed changes vs ${target.base}.`)} ;;
+  1) git --no-pager diff --no-ext-diff --no-textconv "$range" -- | ${quote(delta)} --paging=always ;;
+esac
 exec /bin/zsh -l
 `
 }
