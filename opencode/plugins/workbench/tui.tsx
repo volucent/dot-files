@@ -50,7 +50,7 @@ import { gitInfo, sessionReviews, linearTicket, linearUrl, branchUrl, openUrl, i
 import {
   historyReader, sessionTree, sessionProjects, projectSessions, sessionLocation, sessionTexts, reviewTexts,
   usageOfTree, usageReader, modelHistory, latestClaudeLimits, lastProject, subagentCount, subagents, recentRoots, cleanupFamily, iterationUntil,
-  initialInbox, pendingReviews, reviewTarget, type ReviewInbox, type SessionRow, type Subagent, type Usage,
+  initialInbox, pendingReviews, reviewTarget, sessionPreview, type ReviewInbox, type SessionRow, type Subagent, type Usage,
 } from "./db"
 
 const REFRESH_MS = 3000
@@ -61,6 +61,7 @@ let lastBox = { x: 0, y: 0 }
 const STATUS_DIR = join(homedir(), ".local/state/opencode-workbench")
 
 const PAGE = "project"
+const QUEUE = "session-list"
 const REPORT = "workbench-chain-review"
 
 // Model tag colour by provider (Slate palette).
@@ -223,11 +224,13 @@ function poll<T>(read: () => T, ms = REFRESH_MS): (() => { value?: T; error?: st
 const sectionIcons = {
   Pinned: "\uf435",
   Review: "\u{f0cbc}",
+  Parked: "󰏤",
   Working: "\u{f0996}",
   Recent: "\uf1da",
   "MR reviews": "\uf407",
 }
 type Section = { label: keyof typeof sectionIcons; detail?: number }
+type QueueName = Exclude<Section["label"], "MR reviews">
 type Row =
   | ({ kind: "section" } & Section)
   | { kind: "group"; label: string; dir: string }
@@ -316,6 +319,11 @@ export default Plugin.define({
       ctx.ui.router.navigate({ type: "plugin", name, data: { ...data, ...(backTo ? { backTo: String(backTo) } : {}) } })
     }
     const openProject = (directory: string) => openPage(PAGE, { directory })
+    const openQueue = (section: QueueName) => openPage(QUEUE, { section })
+    const currentQueue = (): QueueName | undefined => {
+      const route = ctx.ui.router.current()
+      return route?.type === "plugin" && route.name === QUEUE ? route.data?.section : undefined
+    }
     const tabs = (): any[] => {
       try {
         return ctx.ui.tabs.list() ?? []
@@ -517,6 +525,45 @@ export default Plugin.define({
         return id
       }
     }
+    // Both the sidebar and the center list use the same snapshot and order.
+    const readRecent = historyReader(sessionTree)
+    const tree = poll(() => readRecent(ROOT_LIMIT, rootSession() ?? "", waiting(), reviewIDs(), pinIDs()))
+    createEffect(on([reviewIDs, waiting, pinIDs, rootSession], tree.refresh, { defer: true }))
+    const sessions = createMemo(() => tree().value, undefined, { equals: (a, b) => a === b || Bun.deepEquals(a, b) })
+    const data = createMemo(() => {
+      const rows = sessions() ?? []
+      for (const s of rows) if (s.title) titles.set(s.id, s.title)
+      return attentionQueue(rows, waiting(), pinIDs(), inbox.parked)
+    })
+    const sections = createMemo(() => {
+      const { pinned, pending, parked, working, recent } = data()
+      return { Pinned: pinned, Review: pending, Parked: parked, Working: working, Recent: recent }
+    })
+    const isParked = (id: string) => data().parked.some(s => s.id === id)
+    const canPark = (s: SessionRow) => s.unread || waiting().has(s.id)
+    const currentReview = createMemo(() => sessions()?.find(s => s.id === currentSession() && canPark(s)))
+    const setParked = async (s: SessionRow, park: boolean) => {
+      try {
+        if (!canPark(s) || reviewTarget(s.id, true)?.updated !== s.updated) {
+          tree.refresh()
+          toast("The thread changed. Check its latest response.", "warning")
+          return
+        }
+        await saveInbox((draft: ReviewInbox) => {
+          if (park) {
+            draft.parked ??= {}
+            draft.parked[s.id] = s.updated
+          } else if (draft.parked?.[s.id] === s.updated) delete draft.parked[s.id]
+        })
+        toast(park ? "Session parked" : isPinned(s.id) ? "Restored to Pinned" : "Restored to Review")
+      } catch (e) {
+        saveError(e)
+      }
+    }
+    const togglePark = () => {
+      const s = currentReview()
+      if (s) void setParked(s, !isParked(s.id))
+    }
     const setReview = async (id: string, requested: boolean, expected?: number) => {
       try {
         const target = reviewTarget(id)
@@ -527,6 +574,7 @@ export default Plugin.define({
         }
         await saveInbox((draft: ReviewInbox) => {
           draft.marks[id] = { updated: target.updated, pending: requested }
+          if (draft.parked) delete draft.parked[id]
         })
         toast(requested ? "Marked for review" : "Reviewed")
       } catch (e) {
@@ -713,6 +761,21 @@ export default Plugin.define({
           run: () => void togglePin(currentSession()),
         },
         {
+          id: "workbench.session.toggle-park",
+          title: isParked(currentSession() ?? "") ? "Restore parked session" : "Park session",
+          group: "Session",
+          palette: true,
+          enabled: () => !!currentReview(),
+          run: togglePark,
+        },
+        {
+          id: "workbench.session.parked",
+          title: "Show parked sessions",
+          group: "Session",
+          palette: true,
+          run: () => openQueue("Parked"),
+        },
+        {
           id: "workbench.session.toggle-review",
           title: reviewCommandTitle(),
           group: "Session",
@@ -814,25 +877,14 @@ export default Plugin.define({
     const SessionTree = (props: { width: () => number; height: () => number }) => {
       const width = props.width
       const [projects, setProjects] = createSignal(!!pageDir())
-      const readRecent = historyReader(sessionTree)
       const rowKey = (row: Row) => {
         if (row.kind === "session") return row.id
         if (row.kind === "report") return row.report.url
         return row.kind === "group" ? row.dir : row.label
       }
       const retain = stableRows<Row>(rowKey)
-      const [now, setNow] = createSignal(Date.now(), { equals: (a, b) => Math.abs(a - b) < 60_000 })
-      const tree = poll(() => {
-        setNow(Date.now())
-        return readRecent(ROOT_LIMIT, rootSession() ?? "", waiting(), reviewIDs(), pinIDs())
-      })
-      createEffect(on([reviewIDs, waiting, pinIDs], tree.refresh, { defer: true }))
-      const sessions = createMemo(() => tree().value, undefined, { equals: (a, b) => a === b || Bun.deepEquals(a, b) })
-      const data = createMemo(() => {
-        const rows = sessions() ?? []
-        for (const s of rows) if (s.title) titles.set(s.id, s.title)
-        return attentionQueue(rows, waiting(), pinIDs())
-      })
+      const clock = poll(Date.now, 60_000)
+      const now = () => clock().value ?? Date.now()
       let refreshDirectoryAt = 0
       const [directory, setDirectory] = createSignal<Row[]>([])
       function refreshDirectory() {
@@ -853,19 +905,20 @@ export default Plugin.define({
           rows.push({ kind: "section", label, detail })
           for (const s of items) rows.push({ ...s, kind: "session" })
         }
-        const { pinned, pending, working, recent } = data()
+        const { pinned, pending, parked, working, recent } = data()
         if (pinned.length) {
           for (const s of pinned) rows.push({ ...s, kind: "session" })
           add("Review", pending, pending.length)
         } else {
           for (const s of pending) rows.push({ ...s, kind: "session" })
         }
+        rows.push({ kind: "section", label: "Parked", detail: parked.length })
         add("Working", working, working.length)
         if (outstanding().length) {
           rows.push({ kind: "section", label: "MR reviews", detail: outstanding().length })
           for (const report of outstanding()) rows.push({ kind: "report", report })
         }
-        add("Recent", recent)
+        add("Recent", recent, recent.length)
         return retain(rows)
       })
       let scroller: any
@@ -878,7 +931,15 @@ export default Plugin.define({
       // The project a new session would go to right now (see currentProject).
       const target = createMemo(() => currentProject())
       const SectionHeading = (props: Section) => (
-        <text fg={c.muted()} attributes={1} wrapMode="none" truncate>
+        <text fg={currentQueue() === props.label || isHovered("section:" + props.label) ? c.accent() : c.muted()}
+          attributes={1} wrapMode="none" truncate selectable={false}
+          onMouseOver={() => setHovered("section:" + props.label)}
+          onMouseOut={() => hovered() === "section:" + props.label && setHovered("")}
+          onMouseUp={(e: any) => {
+            if (e.button !== 0) return
+            if (props.label === "MR reviews") void chooseReport()
+            else openQueue(props.label)
+          }}>
           {`${sectionIcons[props.label]}  ${props.label}${props.detail == null ? "" : ` (${props.detail})`}`}
         </text>
       )
@@ -941,6 +1002,7 @@ export default Plugin.define({
         let actionEl: any
         let projectEl: any
         let pinEl: any
+        let parkEl: any
         const project = basename(row.project) || row.project
         // Reserve space for the row action so hover never shifts a title.
         const title = createMemo(() => threadTitle(row.title ?? "New session", width() - 3 - Bun.stringWidth(mark())))
@@ -954,6 +1016,8 @@ export default Plugin.define({
         const onProject = (e: any) => hit(e, projectEl)
         const pin = rowAction(id => void togglePin(id))
         const onPin = (e: any) => overRow() && hit(e, pinEl)
+        const park = rowAction(() => void setParked(row, true))
+        const onPark = (e: any) => overRow() && canPark(row) && hit(e, parkEl)
         const status = () => (needsInput() ? (approvals().has(row.id) ? "Approve" : "Input") : "")
         return (
           <box
@@ -970,18 +1034,21 @@ export default Plugin.define({
             onMouseOut={() => {
               action.cancel()
               pin.cancel()
+              park.cancel()
               setOverProject(false)
               if (hovered() === "tree:" + row.id) setHovered("")
             }}
             onMouseDown={(e: any) => {
               if (!row.id || e.button !== 0) return
               if (onPin(e)) return pin.press(row.id)
+              if (onPark(e)) return park.press(row.id)
               if (onAction(e)) return action.press(row.id)
               if (onProject(e)) return openProject(row.project)
               ctx.ui.router.navigate({ type: "session", sessionID: row.id })
             }}
             onMouseUp={(e: any) => {
               pin.release(onPin(e) ? row.id : undefined, e)
+              park.release(onPark(e) ? row.id : undefined, e)
               action.release(onAction(e) ? row.id : undefined, e)
             }}
           >
@@ -1011,6 +1078,9 @@ export default Plugin.define({
               </Show>
               <box flexGrow={1} />
               {/* Mounting a new mouse target under the pointer can trigger row mouse-out. */}
+              <text ref={(el: any) => (parkEl = el)} flexShrink={0} selectable={false} fg={c.accent()}>
+                {overRow() && canPark(row) ? " Park" : ""}
+              </text>
               <text ref={(el: any) => (pinEl = el)} flexShrink={0} selectable={false} fg={overRow() ? c.accent() : c.muted()}>
                 {overRow() ? (isPinned(row.id) ? " Unpin" : " Pin") : status() && width() >= 27 ? " " + status() : ""}
               </text>
@@ -1157,6 +1227,11 @@ export default Plugin.define({
             <text fg={c.faint()}>{"  ·  "}</text>
           </Show>
           <text flexGrow={1} fg={c.text()} wrapMode="none" truncate>{title()}</text>
+          <Show when={currentReview()}>
+            <text flexShrink={0} fg={c.accent()} selectable={false} onMouseUp={(e: any) => e.button === 0 && togglePark()}>
+              {isParked(props.id) ? "  Restore" : "  Park"}
+            </text>
+          </Show>
           <Show when={props.width >= 71 && !parent()}>
             <text flexShrink={0} fg={toReview().has(props.id) ? c.accent() : c.muted()} onMouseUp={(e: any) => e.button === 0 && toggleReview()}>
               {toReview().has(props.id) ? "  ✓ Reviewed" : "  Mark for review"}
@@ -1243,7 +1318,7 @@ export default Plugin.define({
                 </box>
               )}
             </Show>
-            <Show when={width() >= 16 && !(currentSession() && leftHidden()) && !pageDir() && !onReportPage()}>
+            <Show when={width() >= 16 && !(currentSession() && leftHidden()) && !pageDir() && !onReportPage() && !currentQueue()}>
               <box
                 position="absolute"
                 left={-box().x}
@@ -1309,6 +1384,96 @@ export default Plugin.define({
                 </>
               )}
             </Show>
+          </box>
+        )
+      },
+    })
+
+    const stopQueue = ctx.ui.router.register({
+      name: QUEUE,
+      render: (props: { data?: { section?: QueueName; backTo?: string } }) => {
+        const section = () => props.data?.section ?? "Review"
+        const left = lastBox.x > 16 ? lastBox.x - 1 : 33
+        const height = () => ctx.renderer?.height ?? 40
+        const width = () => Math.max(16, (ctx.renderer?.width ?? 120) - left - 6)
+        const clock = poll(Date.now, 60_000)
+        const retain = stableRows<SessionRow>(s => s.id)
+        const rows = createMemo(() => retain(sections()[section()]))
+        const livePreview = poll(Date.now, 10_000)
+        const [selected, select] = createSignal("")
+        const index = createMemo(() => Math.max(0, rows().findIndex(s => s.id === selected())))
+        const open = (s: SessionRow) => ctx.ui.router.navigate({ type: "session", sessionID: s.id })
+        const back = () => ctx.ui.router.navigate(plainRoute({ type: "session", sessionID: props.data?.backTo }))
+        let scroll: any
+        createEffect(on(section, () => {
+          select("")
+          if (scroll) scroll.scrollTop = 0
+        }))
+        const move = (to: number) => {
+          const i = Math.max(0, Math.min(rows().length - 1, to))
+          if (!rows()[i]) return
+          select(rows()[i].id)
+          const view = scroll.viewport?.height ?? 10
+          if (4 * i < scroll.scrollTop) scroll.scrollTop = 4 * i
+          else if (4 * i + 4 > scroll.scrollTop + view) scroll.scrollTop = 4 * i + 4 - view
+        }
+        useKeyboard(({ name }: any) => {
+          if (name === "escape") back()
+          else if (name === "down" || name === "j") move(index() + 1)
+          else if (name === "up" || name === "k") move(index() - 1)
+          else if (name === "home") move(0)
+          else if (name === "end") move(rows().length - 1)
+          else if ((name === "enter" || name === "return") && rows()[index()]) open(rows()[index()])
+        })
+        return (
+          <box flexDirection="row" width={ctx.renderer?.width ?? 120} height={height()}>
+            <box width={left} backgroundColor={c.bg()}>
+              <SessionTree width={() => left} height={() => height() - (height() >= LIZARD_MIN_HEIGHT ? FROG_HEIGHT : 0)} />
+              <Show when={height() >= LIZARD_MIN_HEIGHT}><Lizard bg={c.bg} /></Show>
+            </box>
+            <box flexGrow={1} minWidth={0} paddingLeft={2} paddingRight={1}>
+              <box flexDirection="row" height={2}>
+                <text fg={c.text()} attributes={1}>{`${section()} (${rows().length})`}</text>
+                <box flexGrow={1} />
+                <text fg={c.muted()} onMouseUp={back}>Esc · Back</text>
+              </box>
+              <Show when={!rows().length}><text fg={c.muted()}>No sessions here.</text></Show>
+              <scrollbox ref={(el: any) => (scroll = el)} flexGrow={1} minHeight={0} focused>
+                <For each={rows()}>{(s, i) => {
+                  const preview = createMemo(() => {
+                    if (s.busy || s.iterating) livePreview()
+                    try { return sessionPreview(s.id) } catch { return undefined }
+                  })
+                  const status = () => approvals().has(s.id) ? "Approval needed" : waiting().has(s.id) ? "Input needed"
+                    : s.unread ? "Review" : s.busy || s.iterating ? "Working" : "Recent"
+                  const color = () => canPark(s) ? c.accent() : s.busy || s.iterating ? c.busy() : c.text()
+                  return (
+                    <box height={4} flexShrink={0} backgroundColor={index() === i() ? c.selected() : undefined}
+                      onMouseOver={() => select(s.id)}>
+                      <box flexDirection="row" height={1}>
+                        <text flexGrow={1} wrapMode="none" truncate fg={color()} attributes={1}
+                          onMouseUp={(e: any) => e.button === 0 && open(s)}>{s.title || "New session"}</text>
+                        <Show when={s.unread}>
+                          <text fg={c.accent()} flexShrink={0} selectable={false}
+                            onMouseUp={(e: any) => e.button === 0 && void setReview(s.id, false, s.updated)}>  ✓ Reviewed</text>
+                        </Show>
+                        <Show when={canPark(s)}>
+                          <text fg={c.accent()} flexShrink={0} selectable={false}
+                            onMouseUp={(e: any) => e.button === 0 && void setParked(s, !isParked(s.id))}>
+                            {isParked(s.id) ? "  Restore" : "  Park"}
+                          </text>
+                        </Show>
+                      </box>
+                      <box height={3} onMouseUp={(e: any) => e.button === 0 && open(s)}>
+                        <text fg={c.muted()}>{threadTitle(`${basename(s.project)} · ${status()} · ${ago(s.updated, clock().value ?? Date.now())} · ${s.directory.replace(homedir(), "~")}`, width())}</text>
+                        <text fg={c.text()}>{threadTitle(preview()?.prompt ?? "", width())}</text>
+                        <text fg={c.muted()}>{threadTitle(preview()?.reply ?? "", width())}</text>
+                      </box>
+                    </box>
+                  )
+                }}</For>
+              </scrollbox>
+            </box>
           </box>
         )
       },
@@ -1804,6 +1969,7 @@ export default Plugin.define({
       clearInterval(waitingTimer)
       clearInterval(retitleTimer)
       if (typeof stopRoute === "function") stopRoute()
+      if (typeof stopQueue === "function") stopQueue()
       if (typeof stopReport === "function") stopReport()
       if (typeof stopCommands === "function") stopCommands()
       if (typeof stopListen === "function") stopListen()

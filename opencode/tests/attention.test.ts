@@ -25,7 +25,7 @@ test("waiting children appear once and leave the queue when answered", () => {
   const review = session("a", 1)
   const rows = [child, parent, review]
   expect(attentionQueue(rows, new Set([child.id, review.id]))).toEqual({
-    pinned: [], pending: [review, child], working: [parent], recent: [],
+    parked: [], pinned: [], pending: [review, child], working: [parent], recent: [],
   })
   expect(attentionQueue(rows, new Set()).pending).toEqual([review])
 })
@@ -33,7 +33,7 @@ test("waiting children appear once and leave the queue when answered", () => {
 test("working and recent keep recency order as reviews are acknowledged", () => {
   const rows = [4, 3, 2, 1].map(i => ({ ...session("a", i), unread: false, busy: i === 2, iterating: i === 4 }))
   expect(attentionQueue(rows, new Set())).toEqual({
-    pinned: [], pending: [], working: [rows[0], rows[2]], recent: [rows[1], rows[3]],
+    parked: [], pinned: [], pending: [], working: [rows[0], rows[2]], recent: [rows[1], rows[3]],
   })
 })
 
@@ -46,9 +46,26 @@ test("pins appear once in saved order and unpinning restores the current status"
   const waiting = new Set([child.id])
   const pins = [working.id, "deleted", child.id, review.id, recent.id, working.id]
   expect(attentionQueue(rows, waiting, pins)).toEqual({
-    pinned: [working, child, review, recent], pending: [], working: [], recent: [],
+    parked: [], pinned: [working, child, review, recent], pending: [], working: [], recent: [],
   })
   expect(attentionQueue(rows, waiting, [])).toEqual({
-    pinned: [], pending: [review, child], working: [working], recent: [recent],
+    parked: [], pinned: [], pending: [review, child], working: [working], recent: [recent],
   })
+})
+
+test("parking survives reload, hides pins and waiting children, and expires on follow-up", () => {
+  const review = session("a", 1)
+  const child = { ...session("b", 2), parentID: "root", busy: true, unread: false }
+  const waiting = new Set([child.id])
+  const saved = JSON.parse(JSON.stringify({ [review.id]: 1, [child.id]: 2 }))
+  expect(attentionQueue([child, review], waiting, [child.id], saved)).toEqual({
+    parked: [review, child], pinned: [], pending: [], working: [], recent: [],
+  })
+  const restored = attentionQueue([child, review], waiting, [child.id], {})
+  expect(restored.pending).toEqual([review])
+  expect(restored.pinned).toEqual([child])
+  const next = { ...review, updated: 3 }
+  expect(attentionQueue([next], new Set(), [], saved).pending).toEqual([next])
+  expect(attentionQueue([{ ...review, unread: false }], new Set(), [], saved).recent).toHaveLength(1)
+  expect(attentionQueue([child], new Set(), [], saved).parked).toEqual([])
 })

@@ -89,7 +89,11 @@ export type SessionRow = {
 // Viewing a thread can update metadata. Only creation and turns count as activity.
 const ACTIVITY = `max(s.time_created, coalesce(s.time_busy, 0), coalesce(s.time_idle, 0))`
 
-export type ReviewInbox = { since: number; marks: Record<string, { updated: number; pending: boolean }> }
+export type ReviewInbox = {
+  since: number
+  marks: Record<string, { updated: number; pending: boolean }>
+  parked?: Record<string, number>
+}
 
 // Use time_viewed once, to import existing unread results without resurfacing
 // previously read history. After that a decision belongs to one turn only.
@@ -104,10 +108,10 @@ export function initialInbox(db = open()): ReviewInbox {
   return { since, marks: Object.fromEntries(rows.map(({ id, updated }) => [id, { updated, pending: true }])) }
 }
 
-export function reviewTarget(id: string) {
+export function reviewTarget(id: string, includeChildren = false) {
   return open().query(
-    `select ${ACTIVITY} as updated from session_v2 s where id = ?1 and parent_id is null and time_archived is null`,
-  ).get(id) as { updated: number } | null
+    `select ${ACTIVITY} as updated from session_v2 s where id = ?1 and (?2 or parent_id is null) and time_archived is null`,
+  ).get(id, Number(includeChildren)) as { updated: number } | null
 }
 
 // Collect only outstanding roots, including those outside the recent window.
@@ -150,7 +154,7 @@ export function sessionTree(rootLimit: number, currentRoot: string, waiting: Set
        runs as (${ITERATIONS}), workers as (${ACTIVE_WORKERS}), visible as (
          select id from (
            select id from session_v2 s
-           where parent_id is null and time_archived is null
+            where parent_id is null and time_archived is null and s.id not in (select id from reviews)
            order by ${ACTIVITY} desc, s.id limit ?1
          )
           union select ?2
@@ -394,6 +398,24 @@ export function lastProject(): string | undefined {
     )
     .get() as { project?: string } | null
   return row?.project ?? undefined
+}
+
+// Only the center list needs previews. Read the latest prompt and visible
+// answer, never tool output, reasoning, or a reply from an earlier turn.
+export function sessionPreview(id: string, db = open()) {
+  const prompt = db.query(`
+    select seq, substr(json_extract(data, '$.text'), 1, 800) as text
+    from session_message where session_id = ?1 and type = 'user' order by seq desc limit 1
+  `).get(id) as { seq: number; text: string | null } | null
+  const reply = db.query(`
+    select substr(json_extract(p.data, '$.text'), 1, 800) as text
+    from session_message m join session_part p on p.message_id = m.id
+    where m.session_id = ?1 and m.type = 'assistant' and m.seq > ?2 and p.type = 'text'
+    order by m.seq desc, p.ordinal desc limit 1
+  `).get(id, prompt?.seq ?? -1) as { text: string | null } | null
+  const clean = (text?: string | null) => (text ?? "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^[#>\s-]+|[*`]/g, "").replace(/\s+/g, " ").trim()
+  return { prompt: clean(prompt?.text), reply: clean(reply?.text) }
 }
 
 // A session's title and its first few user messages (cut to 4000 characters
