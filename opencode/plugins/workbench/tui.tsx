@@ -1451,8 +1451,11 @@ export default Plugin.define({
                     : s.unread ? "Review" : s.busy || s.iterating ? "Working" : "Recent"
                   const color = () => canPark(s) ? c.accent() : s.busy || s.iterating ? c.busy() : c.text()
                   return (
-                    <box height={i() < rows().length - 1 ? rowHeight : previewHeight} flexShrink={0}
-                      border={i() < rows().length - 1 ? ["bottom"] : false} borderColor={c.faint()}
+                    <>
+                    <Show when={i() > 0}>
+                      <text height={1} flexShrink={0} selectable={false} wrapMode="none" fg={c.faint()}>{"─".repeat(width())}</text>
+                    </Show>
+                    <box height={previewHeight} flexShrink={0}
                       backgroundColor={index() === i() ? c.selected() : undefined}
                       onMouseOver={() => select(s.id)}>
                       <box flexDirection="row" height={1}>
@@ -1475,6 +1478,7 @@ export default Plugin.define({
                         <text fg={c.muted()}>{threadTitle(preview()?.reply ?? "", width())}</text>
                       </box>
                     </box>
+                    </>
                   )
                 }}</For>
               </scrollbox>
