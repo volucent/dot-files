@@ -1399,6 +1399,8 @@ export default Plugin.define({
         const clock = poll(Date.now, 60_000)
         const retain = stableRows<SessionRow>(s => s.id)
         const rows = createMemo(() => retain(sections()[section()]))
+        const previewHeight = 4
+        const rowHeight = previewHeight + 1 // divider between sessions
         const livePreview = poll(Date.now, 10_000)
         const [selected, select] = createSignal("")
         const index = createMemo(() => Math.max(0, rows().findIndex(s => s.id === selected())))
@@ -1414,8 +1416,9 @@ export default Plugin.define({
           if (!rows()[i]) return
           select(rows()[i].id)
           const view = scroll.viewport?.height ?? 10
-          if (4 * i < scroll.scrollTop) scroll.scrollTop = 4 * i
-          else if (4 * i + 4 > scroll.scrollTop + view) scroll.scrollTop = 4 * i + 4 - view
+          const top = rowHeight * i
+          if (top < scroll.scrollTop) scroll.scrollTop = top
+          else if (top + previewHeight > scroll.scrollTop + view) scroll.scrollTop = top + previewHeight - view
         }
         useKeyboard(({ name }: any) => {
           if (name === "escape") back()
@@ -1448,7 +1451,9 @@ export default Plugin.define({
                     : s.unread ? "Review" : s.busy || s.iterating ? "Working" : "Recent"
                   const color = () => canPark(s) ? c.accent() : s.busy || s.iterating ? c.busy() : c.text()
                   return (
-                    <box height={4} flexShrink={0} backgroundColor={index() === i() ? c.selected() : undefined}
+                    <box height={i() < rows().length - 1 ? rowHeight : previewHeight} flexShrink={0}
+                      border={i() < rows().length - 1 ? ["bottom"] : false} borderColor={c.faint()}
+                      backgroundColor={index() === i() ? c.selected() : undefined}
                       onMouseOver={() => select(s.id)}>
                       <box flexDirection="row" height={1}>
                         <text flexGrow={1} wrapMode="none" truncate fg={color()} attributes={1}
