@@ -1473,7 +1473,10 @@ export default Plugin.define({
                         </Show>
                       </box>
                       <box height={3} onMouseUp={(e: any) => e.button === 0 && open(s)}>
-                        <text fg={c.muted()}>{threadTitle(`${basename(s.project)} · ${status()} · ${ago(s.updated, clock().value ?? Date.now())} · ${s.directory.replace(homedir(), "~")}`, width())}</text>
+                        <box flexDirection="row" height={1} width={width()} overflow="hidden">
+                          <text fg="#83c9d4" attributes={1} flexShrink={0}>{threadTitle(basename(s.project), width())}</text>
+                          <text fg={c.muted()} wrapMode="none" truncate>{` · ${status()} · ${ago(s.updated, clock().value ?? Date.now())} · ${s.directory.replace(homedir(), "~")}`}</text>
+                        </box>
                         <text fg={c.text()}>{threadTitle(preview()?.prompt ?? "", width())}</text>
                         <text fg={c.muted()}>{threadTitle(preview()?.reply ?? "", width())}</text>
                       </box>
